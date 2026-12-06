@@ -5,6 +5,7 @@ import { DocuCraftAI } from "./DocuCraftAI";
 import { SectionWisdomTooltip } from "../shared/SectionWisdomTooltip";
 import { DomainKeyDetailsModal, DomainDetails } from "../deployments/DomainKeyDetailsModal";
 import { toast } from "sonner";
+import { aiTokenAndAutoOpsService } from "../../services/aiTokenAndAutoOpsService";
 
 export function WebsiteDeployments() {
   const [selectedSite, setSelectedSite] = useState<string | null>(null);
@@ -12,6 +13,7 @@ export function WebsiteDeployments() {
   const [dnsConfig, setDnsConfig] = useState(true);
   const [sslVerify, setSslVerify] = useState(true);
   const [prodSanitize, setProdSanitize] = useState(true);
+  const [isAutoPublishing, setIsAutoPublishing] = useState(false);
 
   if (selectedSite === "valourian.com.au") {
     return (
@@ -205,15 +207,33 @@ export function WebsiteDeployments() {
             </div>
           </label>
           
-          <button 
-            type="button"
-            onClick={() => {
-              toast.success("All 6 Sovereign Web Properties & DNS Zones Synchronized and Live!");
-            }}
-            className="mt-4 w-full py-3.5 rounded-2xl font-black uppercase tracking-widest text-xs transition-colors border bg-emerald-600 hover:bg-emerald-500 text-slate-950 border-emerald-500 shadow-lg shadow-emerald-500/20 cursor-pointer"
-          >
-            Re-Synchronize All Global Edge Nodes
-          </button>
+          <div className="mt-4 flex flex-col sm:flex-row gap-3">
+            <button 
+              type="button"
+              disabled={isAutoPublishing}
+              onClick={async () => {
+                setIsAutoPublishing(true);
+                try {
+                  const res = await aiTokenAndAutoOpsService.executeFullAutonomousCycle();
+                  toast.success(`Auto-Published ${res.publishedCount} web properties & updated ${res.cardsActivated} cards across all devices!`);
+                } finally {
+                  setIsAutoPublishing(false);
+                }
+              }}
+              className="flex-1 py-3.5 rounded-2xl font-black uppercase tracking-widest text-xs transition-colors border bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-slate-950 border-emerald-500 shadow-lg shadow-emerald-500/20 cursor-pointer"
+            >
+              {isAutoPublishing ? "Auto-Publishing & Updating Devices..." : "Auto-Publish & Auto-Update All Domains Now"}
+            </button>
+            <button 
+              type="button"
+              onClick={() => {
+                toast.success("All 6 Sovereign Web Properties & DNS Zones Synchronized and Live!");
+              }}
+              className="sm:w-auto px-5 py-3.5 rounded-2xl font-black uppercase tracking-widest text-xs transition-colors border bg-slate-950 hover:bg-slate-800 text-emerald-300 border-emerald-500/40 cursor-pointer"
+            >
+              Re-Sync DNS Zones
+            </button>
+          </div>
         </div>
       </div>
 

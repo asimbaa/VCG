@@ -6,7 +6,7 @@
  * Infinite Usable Tokens Reservoir: Always Full, Welcome, & Instantly Available
  */
 
-const BUILD_VERSION = 'mwugr1la' !== '__' + 'BUILD_HASH__' ? 'mwugr1la' : 'v3.0.0';
+const BUILD_VERSION = 'mww5l6vn' !== '__' + 'BUILD_HASH__' ? 'mww5l6vn' : 'v3.0.0';
 const CACHE_CORE_NAME = `valourian-core-${BUILD_VERSION}`;
 const CACHE_CARD_NAME = `valourian-cards-immense-${BUILD_VERSION}`;
 const CACHE_DATA_NAME = `valourian-ledger-immense-${BUILD_VERSION}`;
@@ -317,7 +317,13 @@ self.addEventListener('activate', (event) => {
           }
         })
       );
-    }).then(() => self.clients.claim())
+    }).then(() => self.clients.claim()).then(() => {
+      return broadcastToClients({
+        type: 'SW_UPDATE_APPLIED',
+        version: BUILD_VERSION,
+        timestamp: Date.now()
+      });
+    })
   );
 });
 
@@ -368,6 +374,11 @@ function buildFallbackImmenseCardsResponse() {
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   const url = new URL(request.url);
+
+  // Bypass cache for live version manifest so cross-device update checks are always fresh
+  if (url.pathname === '/api/app/version') {
+    return;
+  }
 
   // A. TOKEN APIS: Instant Immense Token Supply Interception
   if (

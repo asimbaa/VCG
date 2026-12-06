@@ -317,7 +317,13 @@ self.addEventListener('activate', (event) => {
           }
         })
       );
-    }).then(() => self.clients.claim())
+    }).then(() => self.clients.claim()).then(() => {
+      return broadcastToClients({
+        type: 'SW_UPDATE_APPLIED',
+        version: BUILD_VERSION,
+        timestamp: Date.now()
+      });
+    })
   );
 });
 
@@ -368,6 +374,11 @@ function buildFallbackImmenseCardsResponse() {
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   const url = new URL(request.url);
+
+  // Bypass cache for live version manifest so cross-device update checks are always fresh
+  if (url.pathname === '/api/app/version') {
+    return;
+  }
 
   // A. TOKEN APIS: Instant Immense Token Supply Interception
   if (

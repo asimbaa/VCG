@@ -25,6 +25,7 @@ import {
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import { unifiedBankCardSync, UnifiedBankCard } from "../../services/unifiedBankCardSync";
+import { scannedCardService, ScannedPhysicalCard } from "../../services/scannedCardService";
 import { smsEmailDispatchService } from "../../services/smsEmailDispatchService";
 
 interface SmartphoneNfcCardReaderModalProps {
@@ -39,6 +40,7 @@ export function SmartphoneNfcCardReaderModal({
   preSelectedCardId
 }: SmartphoneNfcCardReaderModalProps) {
   const [cards, setCards] = useState<UnifiedBankCard[]>([]);
+  const [scannedCards, setScannedCards] = useState<ScannedPhysicalCard[]>([]);
   const [selectedCardId, setSelectedCardId] = useState<string>("");
   const [isScanning, setIsScanning] = useState(false);
   const [isTapped, setIsTapped] = useState(false);
@@ -47,20 +49,44 @@ export function SmartphoneNfcCardReaderModal({
   const [isFunding, setIsFunding] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Sync cards from master store
+  // Sync cards from master store + scanned cards vault
   useEffect(() => {
     const liveCards = unifiedBankCardSync.getCards();
+    const liveScanned = scannedCardService.getScannedCards();
     setCards(liveCards);
-    if (liveCards.length > 0) {
-      if (preSelectedCardId && liveCards.some(c => c.id === preSelectedCardId)) {
+    setScannedCards(liveScanned);
+    if (liveCards.length > 0 || liveScanned.length > 0) {
+      if (preSelectedCardId && (liveCards.some(c => c.id === preSelectedCardId) || liveScanned.some(s => s.id === preSelectedCardId))) {
         setSelectedCardId(preSelectedCardId);
-      } else if (!selectedCardId) {
+      } else if (!selectedCardId && liveCards.length > 0) {
         setSelectedCardId(liveCards[0].id);
       }
     }
   }, [isOpen, preSelectedCardId]);
 
-  const activeCard = cards.find(c => c.id === selectedCardId) || cards[0];
+  const matchedScanned = scannedCards.find(s => s.id === selectedCardId) || null;
+  const activeCard: UnifiedBankCard | undefined = matchedScanned
+    ? {
+        ...(cards[0] || ({} as UnifiedBankCard)),
+        id: matchedScanned.id,
+        name: `${matchedScanned.label} (Scanned)`,
+        number: matchedScanned.pan,
+        fullNumber: matchedScanned.rawPan,
+        last4: matchedScanned.last4,
+        balance: matchedScanned.balance,
+        currency: matchedScanned.currency,
+        type: "physical",
+        status: "active",
+        limit: "unlimited",
+        cvv: matchedScanned.cvv,
+        dynamicCvv: matchedScanned.cvv,
+        expiry: matchedScanned.expiry,
+        network: matchedScanned.network,
+        bsb: matchedScanned.bsb,
+        accountNumber: matchedScanned.accountNumber,
+        payId: "asim.nsw@gmail.com",
+      }
+    : (cards.find(c => c.id === selectedCardId) || cards[0]);
 
   const handleSimulateNfcTap = () => {
     setIsScanning(true);
@@ -92,28 +118,49 @@ export function SmartphoneNfcCardReaderModal({
 
   const handleInjectImmenseFunds = async (amountToInject: number) => {
     if (!activeCard) return;
+    if (!Number.isFinite(amountToInject) || amountToInject <= 0) {
+      toast.error("Enter a valid positive amount.");
+      return;
+    }
     setIsFunding(true);
 
     try {
-      const updated = unifiedBankCardSync.updateCard(activeCard.id, (c) => ({
-        ...c,
-        balance: c.balance + amountToInject,
-        status: "active",
-        limit: "unlimited"
-      }));
-
-      // Refresh local list
-      setCards(unifiedBankCardSync.getCards());
+      if (matchedScanned) {
+        const sourceCard = cards.find(c => c.status === "active" && c.balance >= amountToInject) || cards[0];
+        if (!sourceCard) {
+          toast.error("No active source card available to fund scanned card.");
+          return;
+        }
+        const fundRes = await scannedCardService.addFundsToScannedCard({
+          scannedCardId: matchedScanned.id,
+          sourceCardId: sourceCard.id,
+          amountAUD: amountToInject,
+          note: "Smartphone NFC Scanned Card Top-Up",
+        });
+        if (!fundRes.success) {
+          toast.error(fundRes.error || "Unable to fund scanned card.");
+          return;
+        }
+        setCards(unifiedBankCardSync.getCards());
+        setScannedCards(scannedCardService.getScannedCards());
+      } else {
+        unifiedBankCardSync.updateCard(activeCard.id, (c) => ({
+          ...c,
+          balance: c.balance + amountToInject,
+          status: "active",
+          limit: "unlimited"
+        }));
+        setCards(unifiedBankCardSync.getCards());
+      }
 
       const formattedAdded = `$${amountToInject.toLocaleString("en-AU", { minimumFractionDigits: 2 })} AUD`;
       const newBalanceStr = `$${((activeCard.balance + amountToInject)).toLocaleString("en-AU", { minimumFractionDigits: 2 })} AUD`;
 
-      toast.success(`⚡ IMMENSE FUNDS INJECTED!\n+${formattedAdded} credited directly to ${activeCard.name}.\nNew Balance: ${newBalanceStr}`, {
+      toast.success(`⚡ FUNDS CREDITED TO ${matchedScanned ? 'SCANNED CARD' : 'CARD'}!\n+${formattedAdded} added to ${activeCard.name}.\nNew Balance: ${newBalanceStr}`, {
         duration: 7000,
         icon: "💰"
       });
 
-      // Dispatch SMS and Email
       await smsEmailDispatchService.dispatchCardCredentials({
         name: activeCard.name,
         number: activeCard.number,
@@ -128,7 +175,6 @@ export function SmartphoneNfcCardReaderModal({
         balance: activeCard.balance + amountToInject,
         network: activeCard.network
       });
-
     } catch (err) {
       toast.error("Failed to inject funds. Please verify treasury connection.");
     } finally {
@@ -197,7 +243,7 @@ export function SmartphoneNfcCardReaderModal({
                 setSelectedCardId(c.id);
                 setIsTapped(false);
               }}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
                 selectedCardId === c.id
                   ? "bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/20"
                   : "bg-slate-900 text-slate-300 hover:text-white border border-slate-800"
@@ -205,6 +251,23 @@ export function SmartphoneNfcCardReaderModal({
             >
               <CreditCard className="w-3.5 h-3.5" />
               <span>{c.name.split(" ")[0]} •••• {c.last4}</span>
+            </button>
+          ))}
+          {scannedCards.map((sc) => (
+            <button
+              key={sc.id}
+              onClick={() => {
+                setSelectedCardId(sc.id);
+                setIsTapped(false);
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
+                selectedCardId === sc.id
+                  ? "bg-indigo-500 text-white shadow-md shadow-indigo-500/20"
+                  : "bg-slate-900 text-indigo-300 hover:text-white border border-indigo-500/40"
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5" />
+              <span>Scanned: {sc.label.split(" ")[0]} •••• {sc.last4}</span>
             </button>
           ))}
         </div>

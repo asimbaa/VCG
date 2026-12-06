@@ -24,6 +24,13 @@ import {
   safeUpdateUserBalances,
   recordUnifiedTransaction,
 } from "../../services/cloudSessionGuard";
+import {
+  UniversalPaymentRailSelector,
+  UniversalPaymentRail,
+  executeUniversalSettlement,
+} from "../shared/UniversalPaymentRailSelector";
+import { unifiedBankCardSync } from "../../services/unifiedBankCardSync";
+import { creChargeFacilitiesService } from "../../services/creChargeFacilitiesService";
 
 interface EToroAppProps {
   user?: any;
@@ -88,6 +95,13 @@ export function EToroApp({ user, balances: externalBalances, setBalances: setExt
   const [liquidationBank, setLiquidationBank] = useState("Commonwealth Bank (BSB 062-000)");
   const [isTrading, setIsTrading] = useState(false);
   const [isFunding, setIsFunding] = useState(false);
+  const [depositRail, setDepositRail] = useState<UniversalPaymentRail>("card");
+  const [selectedCardId, setSelectedCardId] = useState<string>(
+    () => unifiedBankCardSync.getActivePaymentCardId() || unifiedBankCardSync.getCards()[0]?.id || ""
+  );
+  const [selectedFacilityId, setSelectedFacilityId] = useState<string>(
+    () => creChargeFacilitiesService.getActiveFacilityId() || creChargeFacilitiesService.getFacilities()[0]?.id || ""
+  );
 
   const [targetBtcAlloc, setTargetBtcAlloc] = useState(60);
   const [thresholdDev, setThresholdDev] = useState(5);
@@ -191,6 +205,48 @@ export function EToroApp({ user, balances: externalBalances, setBalances: setExt
 
     setIsFunding(true);
     try {
+      if (type === "deposit" && (depositRail === "card" || depositRail === "facility")) {
+        const amountAUD = Math.round(amt * 1.52 * 100) / 100;
+        const settlement = await executeUniversalSettlement({
+          rail: depositRail,
+          cardId: selectedCardId,
+          facilityId: selectedFacilityId,
+          amountAUD,
+          merchantName: "eToro Sovereign Brokerage Deposit",
+          storeApp: "eToro Trading",
+        });
+
+        if (!settlement.success) {
+          toast.error(settlement.error || "Payment rail authorization failed.");
+          return;
+        }
+
+        const nextCash = availableCash + amt;
+        const holdingsSum = Object.values(holdings).reduce((acc, v) => acc + v, 0);
+        setAvailableCash(nextCash);
+        setTotalEquity(nextCash + holdingsSum);
+
+        await recordUnifiedTransaction({
+          type: "ETORO_DEPOSIT",
+          amount: -amt,
+          currency: "USD",
+          recipient: "eToro Sovereign Brokerage Account",
+          settlementRail: settlement.labelUsed,
+          description: `Deposited $${amt.toLocaleString()} USD into eToro via ${settlement.labelUsed} (Auth ${settlement.authCode})`,
+        });
+
+        toast.success(
+          `Deposited $${amt.toLocaleString()} USD into eToro via ${settlement.labelUsed}!${
+            settlement.txRecord?.cashbackEarned
+              ? ` Earned +$${settlement.txRecord.cashbackEarned.toFixed(2)} AUD cashback.`
+              : ""
+          }`,
+          { icon: <ShieldCheck className="w-4 h-4 text-emerald-400" /> }
+        );
+        setFundingAmount("");
+        return;
+      }
+
       const treasuryUsd = currentBalances.USD || 0;
       const nextUsd = type === "deposit" ? Math.max(0, treasuryUsd - amt) : treasuryUsd + amt;
       const updatedBalances = { ...currentBalances, USD: nextUsd };
@@ -607,6 +663,18 @@ export function EToroApp({ user, balances: externalBalances, setBalances: setExt
                           />
                         </div>
                       </div>
+                      <UniversalPaymentRailSelector
+                        theme="dark"
+                        rail={depositRail}
+                        onRailChange={setDepositRail}
+                        selectedCardId={selectedCardId}
+                        onSelectCardId={setSelectedCardId}
+                        selectedFacilityId={selectedFacilityId}
+                        onSelectFacilityId={setSelectedFacilityId}
+                        amountAUD={Math.round((Number(fundingAmount) || 0) * 1.52 * 100) / 100}
+                        vaultBalanceAUD={Math.round((currentBalances.USD || 0) * 1.52)}
+                        compact
+                      />
                       <button
                         onClick={() => handleFunding("deposit")}
                         disabled={isFunding}

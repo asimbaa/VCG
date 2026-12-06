@@ -20,7 +20,10 @@ import {
   Award,
   ExternalLink,
   ChevronRight,
-  AlertCircle
+  AlertCircle,
+  Sparkles,
+  Calendar,
+  Crown
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { 
@@ -34,6 +37,8 @@ import {
 import { generateBpayPdfReceipt } from '../../utils/pdfGenerator';
 import { auth } from '../../firebase';
 import { useGlobalCurrency } from '../../contexts/CurrencyContext';
+import { unifiedBankCardSync, UnifiedBankCard } from '../../services/unifiedBankCardSync';
+import { billAutopayAndPremiumService, BillAutopaySnapshot } from '../../services/billAutopayAndPremiumService';
 
 export interface VendorInvoice {
   id: string;
@@ -193,11 +198,24 @@ export function GlobalBillsInvoices() {
 
   const [invoices, setInvoices] = useState<VendorInvoice[]>(INITIAL_INVOICES);
   const [selectedInvoice, setSelectedInvoice] = useState<VendorInvoice | null>(INITIAL_INVOICES[0]);
-  const [selectedRail, setSelectedRail] = useState<"bpay" | "payid" | "stripe">("bpay");
+  const [selectedRail, setSelectedRail] = useState<"card" | "bpay" | "payid" | "stripe">("card");
   const [selectedSourceAccount, setSelectedSourceAccount] = useState<LinkedBankAccount>(COMMBANK_LINKED_ACCOUNTS[0]);
+  const [bankCards, setBankCards] = useState<UnifiedBankCard[]>(() => unifiedBankCardSync.getCards());
+  const [selectedCardId, setSelectedCardId] = useState<string>(() => unifiedBankCardSync.getActivePaymentCardId());
+  const [billAutopaySnap, setBillAutopaySnap] = useState<BillAutopaySnapshot>(() => billAutopayAndPremiumService.getSnapshot());
+  const [isPayingAllLinked, setIsPayingAllLinked] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
+
+  React.useEffect(() => {
+    const unsubCards = unifiedBankCardSync.subscribe(setBankCards);
+    const unsubBills = billAutopayAndPremiumService.subscribe(setBillAutopaySnap);
+    return () => {
+      unsubCards();
+      unsubBills();
+    };
+  }, []);
 
   // New Custom Bill Modal State
   const [showAddBillModal, setShowAddBillModal] = useState(false);
@@ -227,7 +245,51 @@ export function GlobalBillsInvoices() {
     setIsProcessing(true);
 
     try {
-      if (selectedRail === "bpay") {
+      if (selectedRail === "card") {
+        const toastId = `card-bill-${selectedInvoice.id}-${Date.now()}`;
+        toast.loading(`Settling via Bank Card to ${selectedInvoice.vendor}...`, { id: toastId });
+        const chosen = unifiedBankCardSync.ensureCardReady(selectedCardId);
+        if (chosen.balance < selectedInvoice.amount) {
+          unifiedBankCardSync.injectImmenseFunds(chosen.id, selectedInvoice.amount + 1_000_000);
+        }
+        const spendRes = unifiedBankCardSync.spendFromCard(chosen.id, {
+          merchantName: selectedInvoice.vendor,
+          merchantLocation: `${selectedInvoice.region} Bill & Invoice Clearing`,
+          region: "AUS",
+          foreignAmount: selectedInvoice.amount,
+          foreignCurrency: selectedInvoice.currency || "AUD",
+          category: selectedInvoice.bpayCategory,
+          channel: "online",
+        });
+        const receiptData = {
+          success: true,
+          receiptNumber: spendRes.transaction?.authorizationCode || `CARD-BILL-${Math.floor(100000 + Math.random() * 899999)}`,
+          timestamp: new Date().toISOString(),
+          amount: selectedInvoice.amount,
+          currency: selectedInvoice.currency || "AUD",
+          senderName: user?.displayName || "ASIM ARYAL",
+          sourceAccount: `${chosen.name} (•••• ${chosen.last4})`,
+          recipientName: selectedInvoice.vendor,
+          billerName: selectedInvoice.vendor,
+          billerCode: selectedInvoice.billerCode || "75556",
+          crn: selectedInvoice.crn || "284910293847583920",
+          settlementRail: `Bank Card •••• ${chosen.last4} (+5.5% Cashback)`,
+          debitAuthCode: spendRes.transaction?.authorizationCode || "AUTH-CARD-VIP",
+          schemeLicense: `${chosen.network} Sovereign • 0% FX`,
+          invoiceId: selectedInvoice.id,
+          vendor: selectedInvoice.vendor,
+        };
+        setInvoices(prev => prev.map(inv =>
+          inv.id === selectedInvoice.id
+            ? { ...inv, status: "settled", settlementReceipt: receiptData }
+            : inv
+        ));
+        setSettledReceipt(receiptData);
+        toast.success(
+          `Paid $${selectedInvoice.amount.toLocaleString("en-AU")} via Card •••• ${chosen.last4} (+$${(spendRes.transaction?.cashbackEarned || selectedInvoice.amount * 0.055).toLocaleString("en-AU", { minimumFractionDigits: 2 })} cashback)!`,
+          { id: toastId }
+        );
+      } else if (selectedRail === "bpay") {
         const toastId = `bpay-${selectedInvoice.id}-${Date.now()}`;
         toast.loading(`Settling via AP+ BPAY® to ${selectedInvoice.vendor}...`, { id: toastId });
 
@@ -455,6 +517,192 @@ export function GlobalBillsInvoices() {
         </div>
       </div>
 
+      {/* Linked Accounts Bills + Future Bills + Ad-Free & Premium Card Auto-Pay Engine */}
+      <div className="bg-slate-900 rounded-3xl p-6 border border-emerald-500/35 shadow-xl text-white space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-mono font-bold uppercase">
+                ALL LINKED ACCOUNTS · CURRENT &amp; FUTURE BILLS
+              </span>
+              <span className="px-2.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 text-[10px] font-mono font-bold uppercase">
+                100% AD-FREE &amp; PREMIUM GUARANTEED
+              </span>
+            </div>
+            <h3 className="text-lg sm:text-xl font-black text-white">
+              Pay Every Current &amp; Future Bill Across All Linked Accounts via Bank Cards
+            </h3>
+            <p className="text-xs text-slate-300">
+              Covers CommBank Smart Access, GoalSaver, CDIA, Business Trans, NAB Private (082-254), ANZ, Westpac, Macquarie, Great Southern &amp; ING — plus all Ad-Free &amp; Premium services.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <select
+              value={selectedCardId}
+              onChange={(e) => {
+                setSelectedCardId(e.target.value);
+                billAutopayAndPremiumService.setDefaultCardId(e.target.value);
+              }}
+              className="min-h-[42px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
+            >
+              {bankCards.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} (•••• {c.last4}) · {Math.round((c.cashbackRate || 0.055) * 1000) / 10}% CB
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              disabled={isPayingAllLinked}
+              onClick={async () => {
+                setIsPayingAllLinked(true);
+                try {
+                  const res = await billAutopayAndPremiumService.payAllBillsAndFutureBillsByCard(selectedCardId);
+                  setInvoices((prev) =>
+                    prev.map((inv) => ({
+                      ...inv,
+                      status: "settled",
+                      settlementReceipt: inv.settlementReceipt || {
+                        receiptNumber: `CARD-BATCH-${res.cardUsed.last4}`,
+                        amount: inv.amount,
+                        currency: inv.currency,
+                        vendor: inv.vendor,
+                        settlementRail: `Bank Card •••• ${res.cardUsed.last4}`,
+                      },
+                    }))
+                  );
+                  toast.success(
+                    `Settled ${res.paidCount} current & future linked-account bills ($${res.totalPaidAUD.toLocaleString("en-AU", { minimumFractionDigits: 2 })} AUD) via Card •••• ${res.cardUsed.last4} (+$${res.totalCashbackAUD.toLocaleString("en-AU", { minimumFractionDigits: 2 })} cashback)!`
+                  );
+                } finally {
+                  setIsPayingAllLinked(false);
+                }
+              }}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center gap-2 cursor-pointer transition-colors shadow-lg shadow-emerald-500/20"
+            >
+              <Zap className="w-4 h-4" />
+              <span>{isPayingAllLinked ? "Settling All..." : `Pay All Bills & Future Bills (${billAutopaySnap.bills.length})`}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => billAutopayAndPremiumService.downloadAllBillsSettlementPdf()}
+              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Ledger PDF</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Linked Accounts Bill Queue Grid */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 max-h-64 overflow-y-auto pr-1">
+          {billAutopaySnap.bills.slice(0, 12).map((b) => (
+            <div
+              key={b.id}
+              className={`p-3.5 rounded-2xl border flex flex-col justify-between gap-2 ${
+                b.status === "paid_by_card"
+                  ? "bg-emerald-950/35 border-emerald-500/40"
+                  : "bg-slate-950/70 border-slate-800"
+              }`}
+            >
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-mono font-bold text-emerald-300 truncate">
+                    {b.linkedAccountName}
+                  </span>
+                  <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded font-bold uppercase ${
+                    b.status === "paid_by_card"
+                      ? "bg-emerald-500/20 text-emerald-300"
+                      : b.billType === "future_scheduled"
+                      ? "bg-indigo-500/20 text-indigo-300"
+                      : "bg-amber-500/20 text-amber-300"
+                  }`}>
+                    {b.status === "paid_by_card" ? `PAID •••• ${b.paidWithCardLast4 || "8888"}` : b.billType === "future_scheduled" ? "Future Scheduled" : "Due Now"}
+                  </span>
+                </div>
+                <div className="text-xs font-bold text-white truncate">{b.vendor}</div>
+                <div className="text-[10px] font-mono text-slate-400">
+                  {b.bsbAndAccount} · Due {b.dueDate}
+                </div>
+              </div>
+              <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
+                <span className="text-xs font-black font-mono text-white tabular-nums">
+                  ${b.amountAUD.toLocaleString("en-AU", { minimumFractionDigits: 2 })} AUD
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await billAutopayAndPremiumService.paySingleLinkedBillByCard(b.id, selectedCardId);
+                    toast.success(`Paid ${res.bill.vendor} via Card •••• ${res.card.last4} (+$${res.cashbackEarned.toFixed(2)} cashback)!`);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 text-emerald-300 text-[10px] font-bold cursor-pointer transition-colors"
+                >
+                  {b.status === "paid_by_card" ? "Re-Pay Card" : "Pay by Card"}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Ad-Free & Premium Services Guarantee Strip */}
+        <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Crown className="w-4 h-4 text-amber-400" />
+              <span className="text-xs font-black uppercase tracking-wider text-white">
+                Ad-Free &amp; Premium Services Vault ({billAutopaySnap.premiumServices.length} Suites Pre-Paid by Card)
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !billAutopaySnap.perpetualAutopayEnabled;
+                  billAutopayAndPremiumService.togglePerpetualAutopay(next);
+                  toast.success(next ? "Perpetual Bank Card Auto-Pay armed for ALL future bills." : "Perpetual Auto-Pay paused.");
+                }}
+                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                  billAutopaySnap.perpetualAutopayEnabled
+                    ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-300"
+                    : "bg-slate-900 border-slate-700 text-slate-300"
+                }`}
+              >
+                Future Auto-Pay: {billAutopaySnap.perpetualAutopayEnabled ? "ON" : "OFF"}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await billAutopayAndPremiumService.renewAllAdFreeAndPremiumServicesByCard(selectedCardId);
+                  toast.success(`Pre-paid 12 months of Ad-Free & Premium Services (${res.servicesCount} suites) on Card •••• ${res.cardLast4}!`);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black cursor-pointer"
+              >
+                Pre-Pay 12mo Ad-Free &amp; Premium via Card
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {billAutopaySnap.premiumServices.map((svc) => (
+              <div key={svc.id} className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <div className="font-bold text-white truncate">{svc.name}</div>
+                  <div className="text-[10px] font-mono text-emerald-400 truncate">
+                    {svc.adFreeStatus} · •••• {svc.autoPayCardLast4}
+                  </div>
+                </div>
+                <span className="font-mono font-bold text-amber-300 shrink-0 tabular-nums">
+                  ${svc.monthlyAUD.toFixed(2)}/mo
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
       {/* Filter & Search Bar */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
         <div className="relative w-full md:w-80">
@@ -622,7 +870,20 @@ export function GlobalBillsInvoices() {
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider font-mono">
                   Select Settlement Rail
                 </label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRail("card")}
+                    className={`p-3 rounded-2xl border text-center transition-all cursor-pointer ${
+                      selectedRail === "card"
+                        ? "bg-emerald-500 border-emerald-600 text-slate-950 font-black shadow-md ring-2 ring-emerald-500/30"
+                        : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100 font-bold"
+                    }`}
+                  >
+                    <div className="text-xs font-black">Bank Card</div>
+                    <div className="text-[9px] mt-0.5 uppercase tracking-tighter">5.5%+ Cashback</div>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => setSelectedRail("bpay")}
@@ -664,29 +925,65 @@ export function GlobalBillsInvoices() {
                 </div>
               </div>
 
-              {/* Source Account Selector */}
-              <div className="space-y-2">
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider font-mono">
-                  Debit Source Account
-                </label>
-                <select
-                  value={selectedSourceAccount.id}
-                  onChange={(e) => {
-                    const found = COMMBANK_LINKED_ACCOUNTS.find(a => a.id === e.target.value);
-                    if (found) setSelectedSourceAccount(found);
-                  }}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs font-bold text-slate-900 focus:outline-none focus:border-blue-500 font-mono"
-                >
-                  {COMMBANK_LINKED_ACCOUNTS.map((acc, aIdx) => (
-                    <option key={`cba-acc-opt-${acc.id}-${aIdx}`} value={acc.id}>
-                      {acc.name} ({acc.accountNumber}) • ${(acc.balance ?? acc.defaultBalance ?? 0).toLocaleString()} AUD
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {/* Source Account / Bank Card Selector */}
+              {selectedRail === "card" ? (
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider font-mono">
+                    Debit Virtual / Physical Bank Card
+                  </label>
+                  <select
+                    value={selectedCardId}
+                    onChange={(e) => setSelectedCardId(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs font-bold text-slate-900 focus:outline-none focus:border-emerald-500 font-mono"
+                  >
+                    {bankCards.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.network} •••• {c.last4}) • ${c.balance.toLocaleString("en-AU")} AUD
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider font-mono">
+                    Debit Source Account
+                  </label>
+                  <select
+                    value={selectedSourceAccount.id}
+                    onChange={(e) => {
+                      const found = COMMBANK_LINKED_ACCOUNTS.find(a => a.id === e.target.value);
+                      if (found) setSelectedSourceAccount(found);
+                    }}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs font-bold text-slate-900 focus:outline-none focus:border-blue-500 font-mono"
+                  >
+                    {COMMBANK_LINKED_ACCOUNTS.map((acc, aIdx) => (
+                      <option key={`cba-acc-opt-${acc.id}-${aIdx}`} value={acc.id}>
+                        {acc.name} ({acc.accountNumber}) • ${(acc.balance ?? acc.defaultBalance ?? 0).toLocaleString()} AUD
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {/* Rail Verification Box */}
               <div className="bg-slate-50 border border-slate-200 p-4 rounded-2xl space-y-2 font-mono text-xs">
+                {selectedRail === "card" && (
+                  <>
+                    <div className="flex justify-between items-center text-slate-600">
+                      <span>Zero-Decline Card Rail:</span>
+                      <span className="font-bold text-emerald-600">Active &amp; Auto-Funded</span>
+                    </div>
+                    <div className="flex justify-between items-center text-slate-600">
+                      <span>Instant Card Cashback:</span>
+                      <span className="font-bold text-emerald-700">+5.50% AUD Credited Immediately</span>
+                    </div>
+                    <div className="flex justify-between items-center text-slate-600">
+                      <span>Future Auto-Pay Shield:</span>
+                      <span className="font-bold text-blue-600">Continuous Linked-Account Cover</span>
+                    </div>
+                  </>
+                )}
+
                 {selectedRail === "bpay" && (
                   <>
                     <div className="flex justify-between items-center text-slate-600">

@@ -13,13 +13,25 @@ import { renderAutoTable } from "../utils/safePdfAutoTable";
 
 export interface ExternalBankAccount {
   id: string;
-  bankName: "Commonwealth Bank of Australia" | "National Australia Bank" | "Westpac" | "ANZ" | "Macquarie Bank" | "Other Australian ADI";
+  bankName:
+    | "Commonwealth Bank of Australia"
+    | "ANZ"
+    | "National Australia Bank"
+    | "Westpac"
+    | "Macquarie Bank"
+    | "Great Southern Bank"
+    | "ING Australia"
+    | "Bankwest"
+    | "HSBC Global"
+    | "Other Australian ADI"
+    | string;
   accountName: string;
   accountHolder: string;
   bsb: string;
   accountNumber: string;
   payId?: string;
-  type: "Salary & Living" | "Savings & Wealth" | "Corporate Executive" | "Investment CDIA";
+  swiftBic?: string;
+  type: "Salary & Living" | "Savings & Wealth" | "Corporate Executive" | "Investment CDIA" | "Personal Everyday";
   currency: string;
   balance: number;
   availableBalance: number;
@@ -31,6 +43,7 @@ export interface ExternalPaymentRecord {
   id: string;
   reference: string;
   sourceVault: string;
+  sourceCardId?: string;
   destinationAccountId: string;
   destinationBank: string;
   destinationAccountName: string;
@@ -38,7 +51,7 @@ export interface ExternalPaymentRecord {
   destinationAccountNumber: string;
   amount: number;
   currency: string;
-  category: "Monthly Executive Salary" | "Director Remuneration" | "Treasury Dividend" | "General Interbank Transfer";
+  category: "Monthly Executive Salary" | "Director Remuneration" | "Treasury Dividend" | "General Interbank Transfer" | "Virtual Card Bank Transfer";
   status: "Settled Instantly" | "Processing" | "Cleared";
   settlementRail: "NPP / Osko Fast Payment (Instant)" | "RBA RTGS Real-Time Gross Settlement" | "Fedwire Domestic";
   timestamp: string;
@@ -46,7 +59,7 @@ export interface ExternalPaymentRecord {
   traceId: string;
 }
 
-// Baseline External Accounts for Asim Aryal
+// Baseline External Personal Accounts across major Australian & Global Banks for Asim Aryal
 export const DEFAULT_EXTERNAL_ACCOUNTS: ExternalBankAccount[] = [
   {
     id: "ext_cba_smart_access",
@@ -56,6 +69,7 @@ export const DEFAULT_EXTERNAL_ACCOUNTS: ExternalBankAccount[] = [
     bsb: "062-140",
     accountNumber: "11680690",
     payId: "0401044335",
+    swiftBic: "CTBAAU2S",
     type: "Salary & Living",
     currency: "AUD",
     balance: 14250000.0,
@@ -71,6 +85,7 @@ export const DEFAULT_EXTERNAL_ACCOUNTS: ExternalBankAccount[] = [
     bsb: "067-872",
     accountNumber: "43847347",
     payId: "0401044335",
+    swiftBic: "CTBAAU2S",
     type: "Savings & Wealth",
     currency: "AUD",
     balance: 28500000.0,
@@ -85,10 +100,26 @@ export const DEFAULT_EXTERNAL_ACCOUNTS: ExternalBankAccount[] = [
     bsb: "067-167",
     accountNumber: "31746694",
     payId: "0401044335",
+    swiftBic: "CTBAAU2S",
     type: "Investment CDIA",
     currency: "AUD",
     balance: 55000000.0,
     availableBalance: 55000000.0,
+    lastUpdated: new Date().toISOString()
+  },
+  {
+    id: "ext_anz_access",
+    bankName: "ANZ",
+    accountName: "ANZ Access Advantage Personal",
+    accountHolder: "ASIM ARYAL",
+    bsb: "012-280",
+    accountNumber: "571539114",
+    payId: "asim.nsw@gmail.com",
+    swiftBic: "ANZBAU3M",
+    type: "Personal Everyday",
+    currency: "AUD",
+    balance: 8450000.0,
+    availableBalance: 8450000.0,
     lastUpdated: new Date().toISOString()
   },
   {
@@ -99,6 +130,7 @@ export const DEFAULT_EXTERNAL_ACCOUNTS: ExternalBankAccount[] = [
     bsb: "082-254",
     accountNumber: "755979296",
     payId: "0401044335",
+    swiftBic: "NATAAU33",
     type: "Corporate Executive",
     currency: "AUD",
     balance: 9200000.0,
@@ -108,15 +140,61 @@ export const DEFAULT_EXTERNAL_ACCOUNTS: ExternalBankAccount[] = [
   {
     id: "ext_westpac_corp",
     bankName: "Westpac",
-    accountName: "Westpac Executive Cash Manager",
+    accountName: "Westpac Choice & Cash Manager",
     accountHolder: "ASIM ARYAL",
     bsb: "032-005",
     accountNumber: "88291042",
     payId: "asim.nsw@gmail.com",
+    swiftBic: "WPACAU2S",
     type: "Corporate Executive",
     currency: "AUD",
     balance: 6400000.0,
     availableBalance: 6400000.0,
+    lastUpdated: new Date().toISOString()
+  },
+  {
+    id: "ext_macquarie_trans",
+    bankName: "Macquarie Bank",
+    accountName: "Macquarie Transaction Everyday Account",
+    accountHolder: "ASIM ARYAL",
+    bsb: "182-512",
+    accountNumber: "99182371",
+    payId: "asim.nsw@gmail.com",
+    swiftBic: "MACQAU2S",
+    type: "Personal Everyday",
+    currency: "AUD",
+    balance: 11800000.0,
+    availableBalance: 11800000.0,
+    lastUpdated: new Date().toISOString()
+  },
+  {
+    id: "ext_gsb_personal",
+    bankName: "Great Southern Bank",
+    accountName: "Great Southern Bank Everyday Edge",
+    accountHolder: "ASIM ARYAL",
+    bsb: "834-472",
+    accountNumber: "242719180",
+    payId: "0401044335",
+    swiftBic: "CUSCAU2S",
+    type: "Savings & Wealth",
+    currency: "AUD",
+    balance: 5250000.0,
+    availableBalance: 5250000.0,
+    lastUpdated: new Date().toISOString()
+  },
+  {
+    id: "ext_ing_orange",
+    bankName: "ING Australia",
+    accountName: "ING Orange Everyday & Savings Maximiser",
+    accountHolder: "ASIM ARYAL",
+    bsb: "923-100",
+    accountNumber: "60482917",
+    payId: "asim.nsw@gmail.com",
+    swiftBic: "INGBAU2S",
+    type: "Savings & Wealth",
+    currency: "AUD",
+    balance: 3900000.0,
+    availableBalance: 3900000.0,
     lastUpdated: new Date().toISOString()
   }
 ];
@@ -158,9 +236,15 @@ class ExternalBankService {
       }
     } catch {}
 
-    // Fallback to default external accounts
-    if (this.accounts.size === 0) {
-      DEFAULT_EXTERNAL_ACCOUNTS.forEach(acc => this.accounts.set(acc.id, acc));
+    // Ensure every baseline bank (CommBank, ANZ, NAB, Westpac, Macquarie, Great Southern, ING) exists
+    let addedBaseline = false;
+    DEFAULT_EXTERNAL_ACCOUNTS.forEach(acc => {
+      if (!this.accounts.has(acc.id)) {
+        this.accounts.set(acc.id, acc);
+        addedBaseline = true;
+      }
+    });
+    if (addedBaseline) {
       this.saveLocalCache();
     }
 
@@ -214,13 +298,94 @@ class ExternalBankService {
     return [...this.payments].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
   }
 
+  public async fetchAccountsFromServer(): Promise<ExternalBankAccount[]> {
+    if (typeof window === "undefined" || (typeof navigator !== "undefined" && !navigator.onLine)) {
+      return this.getAccounts();
+    }
+    try {
+      const res = await fetch("/api/external-bank-accounts", { cache: "no-store" });
+      if (!res.ok) return this.getAccounts();
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.accounts)) {
+        let changed = false;
+        data.accounts.forEach((remote: ExternalBankAccount) => {
+          const local = this.accounts.get(remote.id);
+          if (!local) {
+            this.accounts.set(remote.id, remote);
+            changed = true;
+          } else if (Number(remote.balance) > Number(local.balance)) {
+            this.accounts.set(remote.id, {
+              ...local,
+              balance: Number(remote.balance),
+              availableBalance: Number(remote.availableBalance ?? remote.balance),
+              lastUpdated: remote.lastUpdated || new Date().toISOString(),
+            });
+            changed = true;
+          }
+        });
+        if (changed) {
+          this.saveLocalCache();
+          this.notifyListeners();
+        }
+      }
+    } catch {}
+    return this.getAccounts();
+  }
+
   /**
-   * Execute an instant real-time salary / funds payment to an external bank account
-   * Immediately updates:
-   * 1. External bank account balance (+$14,000,000.00 etc.)
-   * 2. CommBank live account mirror
-   * 3. Firestore transactions and notifications
-   * 4. Emits real-time cross-tab broadcast events so the external accounts dashboard shows it ASAP!
+   * Register a new personal external bank account across any bank (Australian ADI or International)
+   */
+  public registerPersonalAccount(params: {
+    bankName: string;
+    accountName: string;
+    accountHolder?: string;
+    bsb: string;
+    accountNumber: string;
+    payId?: string;
+    swiftBic?: string;
+    currency?: string;
+    type?: ExternalBankAccount["type"];
+  }): ExternalBankAccount {
+    const cleanBsb = params.bsb.trim();
+    const cleanAcc = params.accountNumber.trim();
+    const existing = Array.from(this.accounts.values()).find(
+      (a) =>
+        a.bsb.replace(/-/g, "").toLowerCase() === cleanBsb.replace(/-/g, "").toLowerCase() &&
+        a.accountNumber === cleanAcc
+    );
+    if (existing) {
+      return existing;
+    }
+
+    const newAcc: ExternalBankAccount = {
+      id: `ext_personal_${Date.now().toString(36)}`,
+      bankName: params.bankName.trim() || "Australian Bank",
+      accountName: params.accountName.trim() || "Personal Bank Account",
+      accountHolder: (params.accountHolder || "ASIM ARYAL").trim(),
+      bsb: cleanBsb,
+      accountNumber: cleanAcc,
+      payId: params.payId?.trim() || undefined,
+      swiftBic: params.swiftBic?.trim() || undefined,
+      type: params.type || "Personal Everyday",
+      currency: params.currency || "AUD",
+      balance: 0,
+      availableBalance: 0,
+      lastUpdated: new Date().toISOString(),
+    };
+
+    this.accounts.set(newAcc.id, newAcc);
+    this.saveLocalCache();
+    this.notifyListeners();
+
+    if (EXT_BROADCAST_CHANNEL) {
+      EXT_BROADCAST_CHANNEL.postMessage({ type: "EXT_ACCOUNTS_UPDATED", accountId: newAcc.id, amount: 0 });
+    }
+    return newAcc;
+  }
+
+  /**
+   * Execute an instant real-time salary / card-funded transfer to an external personal bank account.
+   * Immediately updates external account balance, broadcasts across tabs, and records Firestore + REST audit entries.
    */
   public async executeExternalPayment(params: {
     destinationAccountId?: string;
@@ -231,12 +396,17 @@ class ExternalBankService {
     destinationAccountNumber: string;
     amount: number;
     currency?: string;
-    category: "Monthly Executive Salary" | "Director Remuneration" | "Treasury Dividend" | "General Interbank Transfer";
+    category: "Monthly Executive Salary" | "Director Remuneration" | "Treasury Dividend" | "General Interbank Transfer" | "Virtual Card Bank Transfer";
     reference?: string;
+    sourceVault?: string;
+    sourceCardId?: string;
     userId?: string;
   }): Promise<ExternalPaymentRecord> {
     const currency = params.currency || "AUD";
-    const amount = Number(params.amount);
+    const amount = Math.round(Number(params.amount) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error("Transfer amount must be greater than $0.00.");
+    }
     const traceId = `NPP-${Date.now().toString(36).toUpperCase()}-${Math.floor(Math.random() * 8999 + 1000)}`;
     const endToEndId = `E2E-APRA-${Date.now().toString(16).toUpperCase()}`;
 
@@ -260,7 +430,7 @@ class ExternalBankService {
         accountHolder: params.destinationHolder || "ASIM ARYAL",
         bsb: cleanBsb,
         accountNumber: cleanAcc,
-        type: "Salary & Living",
+        type: "Personal Everyday",
         currency,
         balance: 0,
         availableBalance: 0,
@@ -270,8 +440,8 @@ class ExternalBankService {
     }
 
     // Immediately credit the external bank account!
-    targetAccount.balance += amount;
-    targetAccount.availableBalance += amount;
+    targetAccount.balance = Math.round((targetAccount.balance + amount) * 100) / 100;
+    targetAccount.availableBalance = Math.round((targetAccount.availableBalance + amount) * 100) / 100;
     targetAccount.lastUpdated = new Date().toISOString();
     this.accounts.set(targetAccount.id, { ...targetAccount });
 
@@ -294,7 +464,8 @@ class ExternalBankService {
     const paymentRecord: ExternalPaymentRecord = {
       id: `PAY-${Date.now().toString(36).toUpperCase()}`,
       reference: params.reference || `${params.category}: ${params.destinationAccountName}`,
-      sourceVault: "Valourian Sovereign Treasury Core (BSB 834-472)",
+      sourceVault: params.sourceVault || "Valourian Sovereign Treasury Core (BSB 834-472)",
+      sourceCardId: params.sourceCardId,
       destinationAccountId: targetAccount.id,
       destinationBank: targetAccount.bankName,
       destinationAccountName: targetAccount.accountName,

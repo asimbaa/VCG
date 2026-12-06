@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
+    "@googlemaps/markerclusterer": "^2.6.2",
     "@radix-ui/react-slot": "^1.2.4",
     "@react-google-maps/api": "^2.20.8",
     "@tailwindcss/typography": "^0.5.19",

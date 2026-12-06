@@ -44,11 +44,21 @@ import {
   Clock,
   ArrowRight,
   Laptop,
-  Monitor
+  Monitor,
+  ArrowLeftRight
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { toast } from 'sonner';
 import { HotelMapViewer } from './HotelMapViewer';
+import {
+  BookingHotelFilters,
+  DEFAULT_HOTEL_FILTERS,
+  type HotelSearchFilters,
+} from './BookingHotelFilters';
+import {
+  HotelComparisonModal,
+  type ComparableHotel,
+} from './HotelComparisonModal';
 import { auth, db } from '../../firebase';
 import { collection, addDoc, doc, updateDoc, getDocs, query, orderBy, where, limit } from 'firebase/firestore';
 import { sendEmailViaService, EmailPreviewModal, EmailData } from './EmailService';
@@ -70,6 +80,17 @@ import {
   redeemBenefitVoucher,
   SharedBenefitVoucher,
 } from "../../services/cloudSessionGuard";
+import {
+  HotelSystemsPresenceBar,
+  HotelCheckInReadinessCard,
+  HotelDispatchReceiptPanel,
+} from "./HotelSystemsBar";
+import {
+  dispatchToHotelSystems,
+  evaluateCheckInReadiness,
+  getHotelDispatches,
+  HotelDispatchRecord,
+} from "../../services/hotelSystemConnector";
 
 export function BookingApp({ user, balances, setBalances }: {
   user: any;
@@ -89,9 +110,11 @@ export function BookingApp({ user, balances, setBalances }: {
   const [roomsCount, setRoomsCount] = useState(1);
   const [showGuestsDropdown, setShowGuestsDropdown] = useState(false);
 
-  const [confirmationEmail, setConfirmationEmail] = useState('Mr. Asim Aryal');
+  const [guestFullName, setGuestFullName] = useState<string>('Mr. Asim Aryal');
+  const [confirmationEmail, setConfirmationEmail] = useState<string>(() => user?.email || 'asim.nsw@gmail.com');
   const [contactPhone, setContactPhone] = useState('+61-401044335');
   const [confirmedBookingData, setConfirmedBookingData] = useState<any | null>(null);
+  const [latestHotelDispatch, setLatestHotelDispatch] = useState<HotelDispatchRecord | null>(() => getHotelDispatches()[0] || null);
   const [isSearching, setIsSearching] = useState(false);
   const [selectedHotel, setSelectedHotel] = useState<any>(null);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -108,7 +131,11 @@ export function BookingApp({ user, balances, setBalances }: {
     return () => window.removeEventListener("valourian_vouchers_updated", syncV);
   }, []);
   const [minRatingFilter, setMinRatingFilter] = useState<number>(0);
+  const [hotelFilters, setHotelFilters] = useState<HotelSearchFilters>(DEFAULT_HOTEL_FILTERS);
+  const [comparedHotels, setComparedHotels] = useState<ComparableHotel[]>([]);
+  const [showComparisonModal, setShowComparisonModal] = useState(false);
   const [showMap, setShowMap] = useState(false);
+  const [showResultsMap, setShowResultsMap] = useState(true);
   const [bookingHistory, setBookingHistory] = useState<any[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
 
@@ -539,12 +566,56 @@ export function BookingApp({ user, balances, setBalances }: {
       };
 
       const historyData: any[] = [];
-      historyData.push(crownSydSeeded);
+      const seenIds = new Set<string>();
+      const localBookingTxs = getLocalTransactions().filter(
+        (tx) =>
+          String(tx.recipient || "").startsWith("Booking.com") &&
+          tx.id !== "crown-sydney-78d-ledger"
+      );
+      const savedDispatches = getHotelDispatches();
 
-      snapshot.forEach((doc) => {
-        const data = doc.data();
-        if (data.recipient.startsWith("Booking.com") && doc.id !== "crown-sydney-78d-ledger") {
-            historyData.push({ id: doc.id, ...data });
+      historyData.push({
+        ...crownSydSeeded,
+        dispatchRecord:
+          savedDispatches.find((d) =>
+            d.hotelName.toLowerCase().includes("crown towers sydney")
+          ) || null,
+      });
+      seenIds.add("crown-sydney-78d-ledger");
+
+      for (const localTx of localBookingTxs) {
+        if (!seenIds.has(localTx.id)) {
+          seenIds.add(localTx.id);
+          const cleanName = String(localTx.recipient || "").replace("Booking.com - ", "");
+          historyData.push({
+            ...localTx,
+            dispatchRecord:
+              savedDispatches.find(
+                (d) =>
+                  d.hotelName.toLowerCase() === cleanName.toLowerCase() ||
+                  (localTx.reference && d.reference === localTx.reference)
+              ) || null,
+          });
+        }
+      }
+
+      snapshot.forEach((docSnap: any) => {
+        const data = docSnap.data();
+        if (
+          data.recipient?.startsWith("Booking.com") &&
+          docSnap.id !== "crown-sydney-78d-ledger" &&
+          !seenIds.has(docSnap.id)
+        ) {
+          seenIds.add(docSnap.id);
+          const cleanName = String(data.recipient || "").replace("Booking.com - ", "");
+          historyData.push({
+            id: docSnap.id,
+            ...data,
+            dispatchRecord:
+              savedDispatches.find(
+                (d) => d.hotelName.toLowerCase() === cleanName.toLowerCase()
+              ) || null,
+          });
         }
       });
       setBookingHistory(historyData);
@@ -569,17 +640,24 @@ export function BookingApp({ user, balances, setBalances }: {
   const nightsCount = getNightsCount();
   const totalGuests = adultsCount + childrenCount;
 
-  // Premium Hotel Directory
-  const getHotelsForDestination = (queryStr: string) => {
+  // Premium Hotel Directory with destination search + price, distance & rating filtering
+  const getHotelsForDestination = (
+    queryStr: string,
+    filters?: Partial<HotelSearchFilters>
+  ): ComparableHotel[] => {
     const q = queryStr.toLowerCase();
-    
+    let catalog: ComparableHotel[];
+
     // Melbourne Destination
     if (q.includes('melbourne')) {
-      return [
+      catalog = [
         {
           id: 101,
           name: "Crown Towers Melbourne & Casino",
           location: "Southbank, Melbourne, VIC, Australia",
+          distanceFromCenterKm: 1.1,
+          lat: -37.8235,
+          lng: 144.9585,
           price: 980,
           currency: "AUD",
           rating: 4.9,
@@ -587,12 +665,15 @@ export function BookingApp({ user, balances, setBalances }: {
           image: "https://images.unsplash.com/photo-1542314831-c53cd4b85ca4?w=800&auto=format&fit=crop&q=60",
           description: "An extraordinary skyscraper complex standing tall on the Southbank Promenade. Features ultra-exclusive VIP casinos, premium designer shopping arcades, and massive dynamic indoor swimming pools.",
           stars: 5,
-          amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "VIP Casino", "Indoor Pool", "Luxury Spa", "Five-Star Dining", "Valet Parking", "24Hr Room Service (Breakfast/Lunch/Dinner)", "Luxury Sauna", "Panoramic Views", "Heated Pool"]
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Gym and Personal Trainer", "Infinity Pool", "24Hr Room Service", "VIP Casino", "Valet Parking"]
         },
         {
           id: 102,
           name: "The Ritz-Carlton, Melbourne",
           location: "Lonsdale St, Melbourne, VIC, Australia",
+          distanceFromCenterKm: 0.7,
+          lat: -37.8132,
+          lng: 144.9531,
           price: 850,
           currency: "AUD",
           rating: 4.8,
@@ -600,12 +681,15 @@ export function BookingApp({ user, balances, setBalances }: {
           image: "https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800&auto=format&fit=crop&q=60",
           description: "Stunning state-of-the-art skyscraper hotel. Registration lobby sits on Level 80, offering uninterrupted, breath-taking panoramic views across the entire Melbourne CBD sky horizon.",
           stars: 5,
-          amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "Sky Lobby L80", "Indoor Infinity Pool", "Gymnasium", "Free High-Speed WiFi", "24Hr Room Service (Breakfast/Lunch/Dinner)", "Sauna & Spa", "Harbour/City Views", "Infinity Pool"]
+          amenities: ["Free WiFi", "Sauna & Spa", "Gym and Personal Trainer", "Infinity Pool", "Sky Lobby L80", "24Hr Room Service"]
         },
         {
           id: 103,
           name: "The Langham, Melbourne",
           location: "Southbank, Melbourne, VIC, Australia",
+          distanceFromCenterKm: 0.9,
+          lat: -37.8214,
+          lng: 144.9652,
           price: 490,
           currency: "AUD",
           rating: 4.7,
@@ -613,18 +697,50 @@ export function BookingApp({ user, balances, setBalances }: {
           image: "https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?w=800&auto=format&fit=crop&q=60",
           description: "Timeless classic refinement overlooking the scenic Yarra River. Features the legendary Chuan Spa, high tea salons, and hand-woven premium carpets.",
           stars: 5,
-          amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "Chuan Spa", "Classic High Tea", "Bar & Lounge", "Yarra River Views", "24Hr Room Service (Breakfast/Lunch/Dinner)", "Sauna & Spa", "Harbour/City Views", "Infinity Pool"]
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Infinity Pool", "Yarra River Views", "24Hr Room Service"]
+        },
+        {
+          id: 105,
+          name: "Park Hyatt Melbourne",
+          location: "Parliament Sq, Melbourne CBD, VIC",
+          distanceFromCenterKm: 0.6,
+          lat: -37.8105,
+          lng: 144.9762,
+          price: 640,
+          currency: "AUD",
+          rating: 4.8,
+          reviews: 1580,
+          image: "https://images.unsplash.com/photo-1542314831-c53cd4b85ca4?w=800&auto=format&fit=crop&q=60",
+          description: "Resplendent Park Club health sanctuary set beside Fitzroy Gardens with private tennis court, spa suites, and personalized fitness training.",
+          stars: 5,
+          amenities: ["Free WiFi", "Sauna & Spa", "Gym and Personal Trainer", "24Hr Room Service", "Private Gardens"]
+        },
+        {
+          id: 104,
+          name: "Jackalope Hotel Mornington",
+          location: "Merricks North, Greater Melbourne, VIC",
+          distanceFromCenterKm: 6.5,
+          lat: -38.3480,
+          lng: 145.0695,
+          price: 680,
+          currency: "AUD",
+          rating: 4.8,
+          reviews: 740,
+          image: "https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800&auto=format&fit=crop&q=60",
+          description: "Architectural vineyard sanctuary featuring a heated black infinity lap pool, hatted fine dining, and private hillside terraces.",
+          stars: 5,
+          amenities: ["Free WiFi", "Daily full courses", "Infinity Pool", "Vineyard Dining", "Complimentary Minibar", "Valet Parking"]
         }
       ];
-    }
-    
-    // Sydney Destination
-    if (q.includes('sydney')) {
-      return [
+    } else if (q.includes('sydney')) {
+      catalog = [
         {
           id: 11,
           name: "Crown Towers Sydney",
           location: "Barangaroo, Sydney, NSW, Australia",
+          distanceFromCenterKm: 1.3,
+          lat: -33.8628,
+          lng: 151.2016,
           price: 1800,
           currency: "AUD",
           rating: 4.9,
@@ -632,12 +748,15 @@ export function BookingApp({ user, balances, setBalances }: {
           image: "https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?w=800&auto=format&fit=crop&q=60",
           description: "Sydney's spectacular twisting landmark luxury hotel at Barangaroo. Offers breathtaking open harbor views, private heated infinity pool cabanas, and elite celebrity chef restaurants.",
           stars: 5,
-          amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "Infinity Pool Cabanas", "Harbor Views", "Tennis Courts", "Sovereign Lounge", "Spa Portal", "24Hr Room Service (Breakfast/Lunch/Dinner)", "Luxury Sauna", "Panoramic Views", "Heated Pool"]
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Gym and Personal Trainer", "Infinity Pool", "Harbour Views", "Tennis Courts", "Valet Parking"]
         },
         {
           id: 12,
           name: "Park Hyatt Sydney",
           location: "The Rocks, Sydney, NSW, Australia",
+          distanceFromCenterKm: 1.5,
+          lat: -33.8559,
+          lng: 151.2098,
           price: 1450,
           currency: "AUD",
           rating: 4.9,
@@ -645,12 +764,15 @@ export function BookingApp({ user, balances, setBalances }: {
           image: "https://images.unsplash.com/photo-1542314831-c53cd4b85ca4?w=800&auto=format&fit=crop&q=60",
           description: "Perfect premium location right at the water's edge of Sydney Harbour. Flawlessly frames direct, majestic sights of the iconic Opera House and Harbour Bridge with floor-to-ceiling glass.",
           stars: 5,
-          amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "Opera House Views", "24/7 Butler Service", "Rooftop Heated Pool", "Waterfront Dining", "24Hr Room Service (Breakfast/Lunch/Dinner)", "Sauna & Spa", "Harbour/City Views", "Infinity Pool"]
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Infinity Pool", "Opera House Views", "24/7 Butler Service"]
         },
         {
           id: 13,
           name: "The Langham, Sydney",
           location: "Millers Point, Sydney, NSW, Australia",
+          distanceFromCenterKm: 1.0,
+          lat: -33.8595,
+          lng: 151.2036,
           price: 950,
           currency: "AUD",
           rating: 4.8,
@@ -658,18 +780,50 @@ export function BookingApp({ user, balances, setBalances }: {
           image: "https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800&auto=format&fit=crop&q=60",
           description: "Stately residential style in Kent Street. Features a legendary day-spa with a star-studded subterranean pool with celestial ceiling panels.",
           stars: 5,
-          amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "Celestial Star Pool", "Chuan Day Spa", "Pet-Friendly Luxury", "Premium Cellar Vault", "24Hr Room Service (Breakfast/Lunch/Dinner)", "Sauna & Spa", "Harbour/City Views", "Infinity Pool"]
+          amenities: ["Free WiFi", "Sauna & Spa", "Gym and Personal Trainer", "Celestial Star Pool", "Premium Cellar Vault"]
+        },
+        {
+          id: 14,
+          name: "Capella Sydney",
+          location: "Bridge St, Sydney CBD, NSW, Australia",
+          distanceFromCenterKm: 0.4,
+          lat: -33.8632,
+          lng: 151.2116,
+          price: 1180,
+          currency: "AUD",
+          rating: 4.9,
+          reviews: 618,
+          image: "https://images.unsplash.com/photo-1542314831-c53cd4b85ca4?w=800&auto=format&fit=crop&q=60",
+          description: "Heritage sandstone landmark in the heart of Sydney CBD with the sky-lit Auriga indoor pool and private living room salons.",
+          stars: 5,
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Gym and Personal Trainer", "City CBD Access", "24Hr Room Service"]
+        },
+        {
+          id: 15,
+          name: "Watsons Bay Boutique Reserve",
+          location: "Watsons Bay, Sydney Harbour, NSW",
+          distanceFromCenterKm: 7.4,
+          lat: -33.8442,
+          lng: 151.2816,
+          price: 690,
+          currency: "AUD",
+          rating: 4.7,
+          reviews: 910,
+          image: "https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800&auto=format&fit=crop&q=60",
+          description: "Sun-drenched eastern harbour headland retreat with direct ferry pier access, fresh seafood terraces, and coastal walking trails.",
+          stars: 5,
+          amenities: ["Free WiFi", "Daily full courses", "Harbour Views", "Beachfront Dining"]
         }
       ];
-    }
-
-    // Gold Coast or Brisbane
-    if (q.includes('brisbane') || q.includes('gold coast') || q.includes('queensland')) {
-      return [
+    } else if (q.includes('brisbane') || q.includes('gold coast') || q.includes('queensland')) {
+      catalog = [
         {
           id: 201,
           name: "The Star Grand Brisbane",
           location: "Queen's Wharf, Brisbane, QLD, Australia",
+          distanceFromCenterKm: 0.6,
+          lat: -27.4728,
+          lng: 153.0226,
           price: 750,
           currency: "AUD",
           rating: 4.8,
@@ -677,12 +831,15 @@ export function BookingApp({ user, balances, setBalances }: {
           image: "https://images.unsplash.com/photo-1542314831-c53cd4b85ca4?w=800&auto=format&fit=crop&q=60",
           description: "The thrilling core of the brand-new riverfront Queen's Wharf lifestyle precinct. Spectacular dining platforms and VIP rooftop views.",
           stars: 5,
-          amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "River Arena", "Sky Deck Access", "Casino Club", "Rooftop Pool", "24Hr Room Service (Breakfast/Lunch/Dinner)", "Sauna & Spa", "Harbour/City Views", "Infinity Pool"]
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Gym and Personal Trainer", "Infinity Pool", "Sky Deck Access", "VIP Casino"]
         },
         {
           id: 202,
           name: "The Calile Hotel Brisbane",
           location: "Fortitude Valley, Brisbane, QLD, Australia",
+          distanceFromCenterKm: 2.1,
+          lat: -27.4561,
+          lng: 153.0402,
           price: 540,
           currency: "AUD",
           rating: 4.8,
@@ -690,12 +847,31 @@ export function BookingApp({ user, balances, setBalances }: {
           image: "https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800&auto=format&fit=crop&q=60",
           description: "Australia's top-tier award-winning chic boutique resort. Features iconic retro-modern pastel architecture, award-winning restaurant Hellenika, and private poolside cabanas.",
           stars: 5,
-          amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "Iconic Pool Arena", "Hellenika Restaurant", "Art Deco Styling", "Premium Gym", "24Hr Room Service (Breakfast/Lunch/Dinner)", "Sauna & Spa", "Harbour/City Views", "Infinity Pool"]
+          amenities: ["Free WiFi", "Sauna & Spa", "Gym and Personal Trainer", "Infinity Pool", "Hellenika Restaurant", "24Hr Room Service"]
         },
-         {
+        {
+          id: 204,
+          name: "W Brisbane Riverfront",
+          location: "North Quay, Brisbane CBD, QLD",
+          distanceFromCenterKm: 0.5,
+          lat: -27.4694,
+          lng: 153.0202,
+          price: 580,
+          currency: "AUD",
+          rating: 4.8,
+          reviews: 1120,
+          image: "https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?w=800&auto=format&fit=crop&q=60",
+          description: "Bold riverfront tower right in Brisbane's CBD legal quarter featuring AWAY Spa hydro-suites and the WET Deck infinity bar.",
+          stars: 5,
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Infinity Pool", "Valet Parking"]
+        },
+        {
           id: 203,
           name: "Imperial Hotel Gold Coast",
           location: "Main Beach, QLD, Australia",
+          distanceFromCenterKm: 4.2,
+          lat: -27.9685,
+          lng: 153.4268,
           price: 620,
           currency: "AUD",
           rating: 4.7,
@@ -703,18 +879,18 @@ export function BookingApp({ user, balances, setBalances }: {
           image: "https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?w=800&auto=format&fit=crop&q=60",
           description: "Formerly the legendary Palazzo Versace. Offers grand palace columns, Romanesque mosaic spa tiles, and stunning beach canal access.",
           stars: 5,
-          amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "Lagoon Pools", "Versace Mosaic Styling", "Beach Canal Jetty", "Premium Day Spa", "24Hr Room Service (Breakfast/Lunch/Dinner)", "Sauna & Spa", "Harbour/City Views", "Infinity Pool"]
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Lagoon Pools", "Beach Canal Jetty", "Valet Parking"]
         }
       ];
-    }
-    
-    // London Destination
-    if (q.includes('london')) {
-      return [
+    } else if (q.includes('london')) {
+      catalog = [
         {
           id: 21,
           name: "The Savoy London",
           location: "Strand, London, United Kingdom",
+          distanceFromCenterKm: 0.8,
+          lat: 51.5101,
+          lng: -0.1204,
           price: 1650,
           currency: "AUD",
           rating: 4.9,
@@ -722,31 +898,66 @@ export function BookingApp({ user, balances, setBalances }: {
           image: "https://images.unsplash.com/photo-1542314831-c53cd4b85ca4?w=800&auto=format&fit=crop&q=60",
           description: "The peak of British high-society hospitality located along the beautiful River Thames. Historic suites combined with Edwardian elegance.",
           stars: 5,
-          amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "River Thames Views", "Edwardian Styling", "Savoy Grill by Gordon Ramsay", "Butler Service", "24Hr Room Service (Breakfast/Lunch/Dinner)", "Sauna & Spa", "Harbour/City Views", "Infinity Pool"]
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Gym and Personal Trainer", "River Thames Views", "24/7 Butler Service"]
         },
         {
           id: 22,
           name: "Claridge's Mayfair",
           location: "Mayfair, London, United Kingdom",
+          distanceFromCenterKm: 1.6,
+          lat: 51.5127,
+          lng: -0.1480,
           price: 1950,
           currency: "AUD",
           rating: 4.9,
           reviews: 1420,
           image: "https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800&auto=format&fit=crop&q=60",
-          description: "An legendary Mayfair crown jewel embodying effortless luxury. Regarded as 'the annex to Buckingham Palace'.",
+          description: "A legendary Mayfair crown jewel embodying effortless luxury. Regarded as 'the annex to Buckingham Palace'.",
           stars: 5,
-          amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "Art Deco Lounge", "Royal Desk Access", "Bespoke Wellness Spa"]
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Gym and Personal Trainer", "Art Deco Lounge", "Valet Parking"]
+        },
+        {
+          id: 24,
+          name: "Corinthia London",
+          location: "Whitehall Place, London, UK",
+          distanceFromCenterKm: 0.6,
+          lat: 51.5064,
+          lng: -0.1246,
+          price: 1720,
+          currency: "AUD",
+          rating: 4.9,
+          reviews: 1510,
+          image: "https://images.unsplash.com/photo-1542314831-c53cd4b85ca4?w=800&auto=format&fit=crop&q=60",
+          description: "Home to the sprawling four-floor ESPA Life thermal spa, private vitality pools, and bespoke culinary tasting menus near Westminster.",
+          stars: 5,
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Gym and Personal Trainer", "Infinity Pool", "24Hr Room Service"]
+        },
+        {
+          id: 23,
+          name: "The Ned London",
+          location: "Poultry, City of London, United Kingdom",
+          distanceFromCenterKm: 2.3,
+          lat: 51.5135,
+          lng: -0.0906,
+          price: 780,
+          currency: "AUD",
+          rating: 4.8,
+          reviews: 1640,
+          image: "https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?w=800&auto=format&fit=crop&q=60",
+          description: "Historic Grade I listed 1924 bank building converted into a vibrant members hotel with rooftop pool and nine restaurants.",
+          stars: 5,
+          amenities: ["Free WiFi", "Gym and Personal Trainer", "Infinity Pool", "Rooftop Heated Pool", "24Hr Room Service"]
         }
       ];
-    }
-
-    // Paris Destination
-    if (q.includes('paris')) {
-      return [
+    } else if (q.includes('paris')) {
+      catalog = [
         {
           id: 31,
           name: "Ritz Paris",
           location: "Place Vendôme, Paris, France",
+          distanceFromCenterKm: 1.2,
+          lat: 48.8682,
+          lng: 2.3289,
           price: 2450,
           currency: "AUD",
           rating: 4.9,
@@ -754,12 +965,15 @@ export function BookingApp({ user, balances, setBalances }: {
           image: "https://images.unsplash.com/photo-1542314831-c53cd4b85ca4?w=800&auto=format&fit=crop&q=60",
           description: "A legendary monument where custom royal design pairs with French Haute Gastronomie and Coco Chanel history.",
           stars: 5,
-          amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "Private Gardens", "L'Espadon Michelin", "Chanel Spa Center", "Gold-Plated Fixtures", "24Hr Room Service (Breakfast/Lunch/Dinner)", "Sauna & Spa", "Harbour/City Views", "Infinity Pool"]
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Gym and Personal Trainer", "Private Gardens", "Chanel Spa Center"]
         },
         {
           id: 32,
           name: "Hôtel Plaza Athénée",
           location: "Avenue Montaigne, Paris, France",
+          distanceFromCenterKm: 2.6,
+          lat: 48.8662,
+          lng: 2.3043,
           price: 1850,
           currency: "AUD",
           rating: 4.8,
@@ -767,18 +981,50 @@ export function BookingApp({ user, balances, setBalances }: {
           image: "https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800&auto=format&fit=crop&q=60",
           description: "Fashion-district elite jewel featuring iconic red geranium-adorned balconies overlooking the Eiffel Tower.",
           stars: 5,
-          amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "Red Balconies", "Eiffel Tower Sights", "Dior Spa", "Ice-skating Court (Winter)", "24Hr Room Service (Breakfast/Lunch/Dinner)", "Sauna & Spa", "Harbour/City Views", "Infinity Pool"]
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Eiffel Tower Sights", "Dior Spa", "Valet Parking"]
+        },
+        {
+          id: 34,
+          name: "Cheval Blanc Paris",
+          location: "Quai du Louvre, Paris, France",
+          distanceFromCenterKm: 0.4,
+          lat: 48.8588,
+          lng: 2.3422,
+          price: 2300,
+          currency: "AUD",
+          rating: 4.9,
+          reviews: 495,
+          image: "https://images.unsplash.com/photo-1542314831-c53cd4b85ca4?w=800&auto=format&fit=crop&q=60",
+          description: "Maison LVMH flagship beside the Seine boasting the longest indoor infinity pool in Europe and three-Michelin-star dining.",
+          stars: 5,
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Gym and Personal Trainer", "Infinity Pool", "River Seine Views"]
+        },
+        {
+          id: 33,
+          name: "Grand Hôtel du Palais Royal",
+          location: "Rue de Valois, Paris, France",
+          distanceFromCenterKm: 0.5,
+          lat: 48.8647,
+          lng: 2.3375,
+          price: 1120,
+          currency: "AUD",
+          rating: 4.8,
+          reviews: 510,
+          image: "https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?w=800&auto=format&fit=crop&q=60",
+          description: "Intimate neoclassical boutique palace steps from the Louvre and Jardin du Palais Royal.",
+          stars: 5,
+          amenities: ["Free WiFi", "Sauna & Spa", "City Views", "24Hr Room Service"]
         }
       ];
-    }
-
-    // New York Destination
-    if (q.includes('new york') || q.includes('manhattan') || q.includes('nyc')) {
-      return [
+    } else if (q.includes('new york') || q.includes('manhattan') || q.includes('nyc')) {
+      catalog = [
         {
           id: 41,
           name: "The Plaza Hotel NY",
           location: "Fifth Avenue, New York, USA",
+          distanceFromCenterKm: 1.4,
+          lat: 40.7644,
+          lng: -73.9745,
           price: 1600,
           currency: "AUD",
           rating: 4.8,
@@ -786,53 +1032,158 @@ export function BookingApp({ user, balances, setBalances }: {
           image: "https://images.unsplash.com/photo-1542314831-c53cd4b85ca4?w=800&auto=format&fit=crop&q=60",
           description: "World-famous Fifth Avenue icon standing right at the south-east edge of glorious Central Park.",
           stars: 5,
-          amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "Central Park Border", "Palm Court Tea Salon", "Gilded Ballroom", "Grand Butler Desk", "24Hr Room Service (Breakfast/Lunch/Dinner)", "Sauna & Spa", "Harbour/City Views", "Infinity Pool"]
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Central Park Border", "Palm Court Tea Salon", "24/7 Butler Service"]
         },
         {
           id: 42,
           name: "Baccarat Hotel New York",
           location: "Midtown, New York, USA",
+          distanceFromCenterKm: 0.7,
+          lat: 40.7610,
+          lng: -73.9776,
           price: 2100,
           currency: "AUD",
           rating: 4.9,
           reviews: 620,
           image: "https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800&auto=format&fit=crop&q=60",
-          description: "Parisian luxury meets Midtown Manhattan momentum. Dominated by trillions of custom radiant crystal fixtures and crimson roses.",
+          description: "Parisian luxury meets Midtown Manhattan momentum. Dominated by radiant crystal fixtures and crimson roses.",
           stars: 5,
-          amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "Custom Crystal Salons", "Heated Pool with Cabanas", "Baccarat Bar Lounge"]
+          amenities: ["Free WiFi", "Sauna & Spa", "Gym and Personal Trainer", "Infinity Pool", "Baccarat Bar Lounge", "Valet Parking"]
+        },
+        {
+          id: 44,
+          name: "Aman New York Fifth Ave",
+          location: "Crown Building, Midtown, NY",
+          distanceFromCenterKm: 0.8,
+          lat: 40.7629,
+          lng: -73.9735,
+          price: 2550,
+          currency: "AUD",
+          rating: 4.9,
+          reviews: 340,
+          image: "https://images.unsplash.com/photo-1542314831-c53cd4b85ca4?w=800&auto=format&fit=crop&q=60",
+          description: "Urban sanctuary above Fifth Avenue with three-story Aman Spa, private training studios, and dual signature restaurants.",
+          stars: 5,
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Gym and Personal Trainer", "Infinity Pool", "24Hr Room Service"]
+        },
+        {
+          id: 43,
+          name: "The Beekman, A Thompson Hotel",
+          location: "Lower Manhattan, New York, USA",
+          distanceFromCenterKm: 4.6,
+          lat: 40.7112,
+          lng: -74.0067,
+          price: 790,
+          currency: "AUD",
+          rating: 4.7,
+          reviews: 1180,
+          image: "https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?w=800&auto=format&fit=crop&q=60",
+          description: "Iconic nine-story Victorian atrium hotel near Wall Street and Brooklyn Bridge.",
+          stars: 5,
+          amenities: ["Free WiFi", "Daily full courses", "Gym and Personal Trainer", "24Hr Room Service"]
+        }
+      ];
+    } else {
+      // Default or Tokyo, Japan
+      catalog = [
+        {
+          id: 1,
+          name: "Aman Tokyo",
+          location: "Otemachi, Tokyo, Japan",
+          distanceFromCenterKm: 0.8,
+          lat: 35.6859,
+          lng: 139.7647,
+          price: 1850,
+          currency: "AUD",
+          rating: 4.9,
+          reviews: 428,
+          image: "https://images.unsplash.com/photo-1542314831-c53cd4b85ca4?w=800&auto=format&fit=crop&q=60",
+          description: "Elegant mountain sanctuary located in the prestigious top floors of the Otemachi Tower. Impeccable Japanese Zen design, rock gardens, and traditional onsen spas.",
+          stars: 5,
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Gym and Personal Trainer", "Infinity Pool", "Zen Rock Gardens", "Mount Fuji Views"]
+        },
+        {
+          id: 2,
+          name: "The Ritz-Carlton, Tokyo",
+          location: "Roppongi, Tokyo, Japan",
+          distanceFromCenterKm: 3.1,
+          lat: 35.6655,
+          lng: 139.7308,
+          price: 1250,
+          currency: "AUD",
+          rating: 4.8,
+          reviews: 1024,
+          image: "https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800&auto=format&fit=crop&q=60",
+          description: "Occupies the upper stories of Tokyo Midtown, providing stunning birds-eye views of Roppongi and direct Michelin Star cuisine access.",
+          stars: 5,
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Gym and Personal Trainer", "Skyline Views"]
+        },
+        {
+          id: 4,
+          name: "Bulgari Hotel Tokyo",
+          location: "Tokyo Midtown Yaesu, Japan",
+          distanceFromCenterKm: 0.5,
+          lat: 35.6795,
+          lng: 139.7689,
+          price: 1620,
+          currency: "AUD",
+          rating: 4.9,
+          reviews: 315,
+          image: "https://images.unsplash.com/photo-1542314831-c53cd4b85ca4?w=800&auto=format&fit=crop&q=60",
+          description: "Italian bespoke craft overlooking the Imperial Palace with a mosaic 25m infinity pool and Il Ristorante Niko Romito.",
+          stars: 5,
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Infinity Pool", "24Hr Room Service"]
+        },
+        {
+          id: 3,
+          name: "Hoshinoya Tokyo",
+          location: "Otemachi, Tokyo, Japan",
+          distanceFromCenterKm: 0.6,
+          lat: 35.6884,
+          lng: 139.7652,
+          price: 760,
+          currency: "AUD",
+          rating: 4.9,
+          reviews: 540,
+          image: "https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?w=800&auto=format&fit=crop&q=60",
+          description: "Luxury high-rise traditional ryokan featuring tatami hallways, open-air hot spring baths, and seasonal kaiseki dining.",
+          stars: 5,
+          amenities: ["Free WiFi", "Sauna & Spa", "Daily full courses", "Traditional Tea Room"]
         }
       ];
     }
 
-    // Default or Tokyo, Japan
-    return [
-      {
-        id: 1,
-        name: "Aman Tokyo",
-        location: "Otemachi, Tokyo, Japan",
-        price: 1850,
-        currency: "AUD",
-        rating: 4.9,
-        reviews: 428,
-        image: "https://images.unsplash.com/photo-1542314831-c53cd4b85ca4?w=800&auto=format&fit=crop&q=60",
-        description: "Elegant mountain resort located in the prestigious top floors of the Otemachi Tower. Impeccable Japanese Zen design, vast rock gardens, and traditional onsen spas.",
-        stars: 5,
-        amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "Zen Rock Gardens", "Penthouse Onsen Pool", "Mount Fuji Sightings", "Premium Cigar Lounge", "24Hr Room Service (Breakfast/Lunch/Dinner)", "Sauna & Spa", "Harbour/City Views", "Infinity Pool"]
-      },
-      {
-        id: 2,
-        name: "The Ritz-Carlton, Tokyo",
-        location: "Roppongi, Tokyo, Japan",
-        price: 1250,
-        currency: "AUD",
-        rating: 4.8,
-        reviews: 1024,
-        image: "https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800&auto=format&fit=crop&q=60",
-        description: "Occupies the upper stories of Tokyo Midtown, providing stunning birds-eye views of Roppongi and direct Michelin Star cuisine access.",
-        stars: 5,
-        amenities: ["24Hr Room Service (Breakfast, Lunch, Dinner)", "Luxury Sauna", "Premium Views", "Infinity Pool", "Michelin 1-Star Dining", "Skyline Views", "Indoor Pool & Wellness", "Traditional tea room", "24Hr Room Service (Breakfast/Lunch/Dinner)", "Sauna & Spa", "Harbour/City Views", "Infinity Pool"]
+    if (!filters) return catalog;
+
+    return catalog.filter((hotel) => {
+      if (typeof filters.minPrice === 'number' && hotel.price < filters.minPrice) {
+        return false;
       }
-    ];
+      if (typeof filters.maxPrice === 'number' && hotel.price > filters.maxPrice) {
+        return false;
+      }
+      if (
+        typeof filters.maxDistanceKm === 'number' &&
+        filters.maxDistanceKm < 10 &&
+        (hotel.distanceFromCenterKm ?? 0) > filters.maxDistanceKm
+      ) {
+        return false;
+      }
+      if (typeof filters.minRating === 'number' && filters.minRating > 0) {
+        if ((hotel.rating || 0) < filters.minRating) return false;
+      }
+      if (Array.isArray(filters.requiredAmenities) && filters.requiredAmenities.length > 0) {
+        const normalizedHotelAmenities = (hotel.amenities || []).map((a) => a.toLowerCase());
+        const hasAllRequired = filters.requiredAmenities.every((req) => {
+          const r = req.toLowerCase();
+          return normalizedHotelAmenities.some(
+            (ha) => ha === r || ha.includes(r) || (r === 'free wifi' && ha.includes('wifi'))
+          );
+        });
+        if (!hasAllRequired) return false;
+      }
+      return true;
+    });
   };
 
   const getFlightsForDestination = (queryStr: string) => {
@@ -859,10 +1210,21 @@ export function BookingApp({ user, balances, setBalances }: {
     ];
   };
 
-  const hotels = getHotelsForDestination(destination);
+  const allDestinationHotels = getHotelsForDestination(destination);
+  const hotels = getHotelsForDestination(destination, hotelFilters);
   const flights = getFlightsForDestination(destination);
   const cars = getCarsForDestination(destination);
   const dining = getDiningForDestination(destination);
+
+  const toggleCompareHotel = (hotel: ComparableHotel) => {
+    setComparedHotels((prev) => {
+      const exists = prev.some((h) => h.id === hotel.id);
+      if (exists) {
+        return prev.filter((h) => h.id !== hotel.id);
+      }
+      return [...prev, hotel];
+    });
+  };
 
   const activeDataList = activeService === "stays" ? hotels : activeService === "flights" ? flights : activeService === "cars" ? cars : dining;
 
@@ -974,11 +1336,28 @@ export function BookingApp({ user, balances, setBalances }: {
     }
   };
 
+  const checkInReadiness = evaluateCheckInReadiness({
+    guestName: guestFullName,
+    guestEmail: confirmationEmail,
+    guestPhone: contactPhone,
+    checkInDate,
+    checkOutDate,
+    hotelName: selectedHotel?.name || latestHotelDispatch?.hotelName || destination,
+    nights: calculatedNights,
+    rooms: roomsCount,
+  });
+
   // Database Booking Execution Route
   const handleBook = async () => {
     const nights = getSecuredNightsCount();
     if (nights > 90) {
       toast.error("Booking Error: Standard reservation policies cap stays at 90 calendar nights. For seasonal residency, please access VIP Sovereign desk.");
+      return;
+    }
+
+    if (!checkInReadiness.noIssuesCheckingIn) {
+      const firstIssue = checkInReadiness.items.find((i) => !i.passed);
+      toast.error(firstIssue?.actionHint || "Please verify guest legal name, email, and mobile number before booking.");
       return;
     }
 
@@ -1061,13 +1440,38 @@ export function BookingApp({ user, balances, setBalances }: {
         ? `${selectedCard.network || 'VALOURIAN'} CORP **** ${selectedCard.last4 || '4242'}`
         : "MASTERCARD VIP CORPORATE SIGNATURE");
 
+      const diningSummaryText = includeAllInclusive
+        ? "VIP Executive All-Inclusive Dining Package"
+        : [includeBreakfast && "Fresh Breakfast", includeLunch && "Executive Lunch", includeDinner && "Fine Degustation Dinner"].filter(Boolean).join(", ") || "Standard Board Only";
+
+      const hotelDispatch = await dispatchToHotelSystems({
+        hotelName: selectedHotel.name,
+        location: selectedHotel.location || destination,
+        guestName: guestFullName.trim(),
+        guestEmail: confirmationEmail.trim(),
+        guestPhone: contactPhone.trim(),
+        checkInDate,
+        checkOutDate,
+        nights: calculatedNights,
+        rooms: roomsCount,
+        diningPackages: diningSummaryText,
+        includeUberTransit,
+        totalAmount: priceToDeduct,
+        currency,
+        paymentRailLabel: settlement.labelUsed,
+        authCode: settlement.authCode,
+        reference: settlement.reference,
+        dispatchType: "initial_booking",
+      });
+      setLatestHotelDispatch(hotelDispatch);
+
       await sendEmailViaService(user, {
         sender: "Booking.com Reservations Desk",
         email: "reservations@booking.com",
-        receiverEmail: confirmationEmail,
-        subject: `CONFIRMED: Sovereign Stay booking at ${selectedHotel.name} (${calculatedNights} Nights)`,
-        preview: `Booking approved. Payment of ${currency} ${priceToDeduct.toLocaleString()} settled cleanly via ${cardRefLabel}.`,
-        body: `Dear Mr. Asim Aryal,\n\nYour luxury travel stay booked via Booking.com is officially confirmed and registered in our worldwide travel ledger.\n\nRESERVATION PERIOD AND DETAILS:\n- Resort Property: ${selectedHotel.name}\n- Strategic Address: ${selectedHotel.location}\n- Active Period: ${datesLabel} (${calculatedNights} nights total stay)\n- Room Arrangement: ${guestsLabel}\n- Active Dining Packages: ${includeAllInclusive ? "VIP Executive All-Inclusive (Breakfast, Lunch, Dinner with high-shelf bar and personal chef-table butler)" : [includeBreakfast && "Fresh Breakfast Buffet", includeLunch && "Three-Course Executive Culinary Lunch", includeDinner && "Six-Course Degustation Dinner Pairing"].filter(Boolean).join(", ") || "Strictly Room Only"}\n\nSOVEREIGN TREASURY BILLING SUMMARY:\n- Nightly Room Rate: ${currency} ${(selectedHotel.price).toLocaleString()} per unit\n- Accommodation Subtotal (${calculatedNights} nights, ${roomsCount} Room/s): ${currency} ${roomRatesSubtotal.toLocaleString()}\n- Optional Dining Addons Subtotal: ${currency} ${foodPackagesSubtotal.toLocaleString()}\n- Local Australian Tourism Surcharge & GST (10%): ${currency} ${taxAddition.toLocaleString()}\n- Benefit Voucher Applied: -${currency} ${discountAUD.toLocaleString()}\n- Absolute Grand Settle Total: ${currency} ${priceToDeduct.toLocaleString()}\n- Payment Rail: Secured via ${cardRefLabel}\n- Authorization Code: ${settlement.authCode}\n\nYour electronic contactless hotel keys and secure QR access codes have been synced directly with your vehicle fleet console.\n\nSincerely,\nBooking.com Executive Concierge Team`,
+        receiverEmail: confirmationEmail.trim(),
+        subject: `CONFIRMED [${hotelDispatch.pmsConfirmation}]: ${selectedHotel.name} (${calculatedNights} Nights)`,
+        preview: `Booking & Front Desk PMS synced (${hotelDispatch.pmsConfirmation}). Total ${currency} ${priceToDeduct.toLocaleString()} cleared via ${cardRefLabel}.`,
+        body: `Dear ${guestFullName.trim()},\n\nYour luxury travel stay booked via Booking.com is officially confirmed and synchronized across the property's Hotel PMS, GDS channel switch, and Front Desk.\n\nRESERVATION PERIOD AND DETAILS:\n- Resort Property: ${selectedHotel.name}\n- Strategic Address: ${selectedHotel.location}\n- PMS Confirmation (PNR): ${hotelDispatch.pmsConfirmation} (${hotelDispatch.pmsProvider})\n- Front Desk Dossier: ${hotelDispatch.frontDeskDossierId}\n- Digital Check-In Key Code: ${hotelDispatch.digitalKeyCode}\n- Active Period: ${datesLabel} (${calculatedNights} nights total stay)\n- Room Arrangement: ${guestsLabel}\n- Active Dining Packages: ${includeAllInclusive ? "VIP Executive All-Inclusive (Breakfast, Lunch, Dinner with high-shelf bar and personal chef-table butler)" : [includeBreakfast && "Fresh Breakfast Buffet", includeLunch && "Three-Course Executive Culinary Lunch", includeDinner && "Six-Course Degustation Dinner Pairing"].filter(Boolean).join(", ") || "Strictly Room Only"}\n\nSOVEREIGN TREASURY BILLING SUMMARY:\n- Nightly Room Rate: ${currency} ${(selectedHotel.price).toLocaleString()} per unit\n- Accommodation Subtotal (${calculatedNights} nights, ${roomsCount} Room/s): ${currency} ${roomRatesSubtotal.toLocaleString()}\n- Optional Dining Addons Subtotal: ${currency} ${foodPackagesSubtotal.toLocaleString()}\n- Local Australian Tourism Surcharge & GST (10%): ${currency} ${taxAddition.toLocaleString()}\n- Benefit Voucher Applied: -${currency} ${discountAUD.toLocaleString()}\n- Absolute Grand Settle Total: ${currency} ${priceToDeduct.toLocaleString()}\n- Payment Rail: Secured via ${cardRefLabel}\n- Authorization Code: ${settlement.authCode}\n- Deposit Hold Policy: Pre-Paid Corporate Folio ($0 Security Deposit Required at Reception)\n\nYour electronic contactless hotel keys and QR pass are ready for frictionless arrival at Reception.\n\nSincerely,\nBooking.com Executive Concierge Team`,
         attachments: [
           { name: `Booking_Invoice_${selectedHotel.name.replace(/\s+/g, "_")}.pdf`, size: "4.8 MB" }
         ]
@@ -1077,23 +1481,25 @@ export function BookingApp({ user, balances, setBalances }: {
       triggerPosVibration([250, 100, 350, 100, 500]);
       playTerminalScanTone();
 
-      toast.success(`Accommodation confirmed via ${settlement.labelUsed}! Total ${currency} ${priceToDeduct.toLocaleString()} cleared (Auth ${settlement.authCode}).`);
+      toast.success(`Accommodation & Hotel PMS synced (${hotelDispatch.pmsConfirmation})! Zero check-in holds.`);
       
       setConfirmedBookingData({
         hotelName: selectedHotel.name,
         location: selectedHotel.location,
         image: selectedHotel.image,
+        guestName: guestFullName.trim(),
         nights: calculatedNights,
         rooms: roomsCount,
         grandTotal: priceToDeduct,
         currency: currency,
         checkInDate: new Date(checkInDate).toLocaleDateString("en-AU"),
         checkOutDate: new Date(checkOutDate).toLocaleDateString("en-AU"),
-        email: confirmationEmail,
-        phone: contactPhone,
-        diningPackages: includeAllInclusive 
-          ? "VIP Executive All-Inclusive Dining Package" 
-          : [includeBreakfast && "Fresh Breakfast", includeLunch && "Executive Lunch", includeDinner && "Fine Degustation Dinner"].filter(Boolean).join(", ") || "Standard Board Only"
+        email: confirmationEmail.trim(),
+        phone: contactPhone.trim(),
+        pmsConfirmation: hotelDispatch.pmsConfirmation,
+        digitalKeyCode: hotelDispatch.digitalKeyCode,
+        dispatchRecord: hotelDispatch,
+        diningPackages: diningSummaryText,
       });
     } catch (err) {
       console.error(err);
@@ -1187,7 +1593,18 @@ export function BookingApp({ user, balances, setBalances }: {
           </div>
         )}
       </div>
-      
+
+      {/* Ever-Present Hotel Systems & Check-In Readiness Bar */}
+      <HotelSystemsPresenceBar
+        selectedHotelName={selectedHotel?.name || confirmedBookingData?.hotelName}
+        selectedHotelLocation={selectedHotel?.location || confirmedBookingData?.location}
+        guestName={guestFullName}
+        guestEmail={confirmationEmail}
+        guestPhone={contactPhone}
+        readiness={checkInReadiness}
+        latestDispatch={confirmedBookingData?.dispatchRecord || latestHotelDispatch}
+      />
+
       <AnimatePresence mode="wait">
       {showHistory ? (
         <motion.div 
@@ -1315,20 +1732,59 @@ export function BookingApp({ user, balances, setBalances }: {
                             </button>
                           </div>
                         </div>
+                      ) : b.dispatchRecord ? (
+                        <HotelDispatchReceiptPanel
+                          dispatch={b.dispatchRecord}
+                          onDispatched={(updated) => {
+                            setLatestHotelDispatch(updated);
+                            setBookingHistory((prev) =>
+                              prev.map((item) =>
+                                item.id === b.id ? { ...item, dispatchRecord: updated } : item
+                              )
+                            );
+                          }}
+                        />
                       ) : (
                         <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <div className="w-1.5 h-1.5 rounded-full bg-slate-400"></div>
-                            <span className="text-[10px] text-slate-500 font-bold font-sans">Host operations notified. Airport transfer optionally available.</span>
+                          <div className="flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                            <span className="text-xs text-slate-700 font-medium">
+                              Front Desk &amp; Hotel PMS sync available for seamless arrival check-in.
+                            </span>
                           </div>
                           <button
                             type="button"
-                            onClick={() => {
-                              toast.info("Requesting airport chauffeur dispatch for room stay...");
+                            onClick={async () => {
+                              const synced = await dispatchToHotelSystems({
+                                hotelName: hotelNameClean,
+                                location: b.location || "Australia",
+                                guestName: b.guestName || guestFullName,
+                                guestEmail: b.guestEmail || confirmationEmail,
+                                guestPhone: b.phone || contactPhone,
+                                checkInDate: b.checkInDate || checkInDate,
+                                checkOutDate: b.checkOutDate || checkOutDate,
+                                nights: b.nights || 1,
+                                rooms: b.rooms || 1,
+                                diningPackages: "Verified Executive Stay",
+                                totalAmount: Math.abs(b.amount || 0),
+                                currency: b.currency || "AUD",
+                                paymentRailLabel: b.settlementRail || "Valourian Card",
+                                authCode: b.reference || `VC-${Date.now().toString(36).toUpperCase()}`,
+                                reference: b.id || `BKG-${Date.now()}`,
+                                dispatchType: "pre_arrival_sync",
+                                arrivalEta: "Confirmed Arrival · Zero Check-In Holds",
+                              });
+                              setLatestHotelDispatch(synced);
+                              setBookingHistory((prev) =>
+                                prev.map((item) =>
+                                  item.id === b.id ? { ...item, dispatchRecord: synced } : item
+                                )
+                              );
+                              toast.success(`Synced ${hotelNameClean} PMS & Front Desk (PNR ${synced.pmsConfirmation}).`);
                             }}
-                            className="text-[9px] text-[#003580] hover:underline uppercase tracking-wider font-extrabold font-sans cursor-pointer text-left"
+                            className="px-3 py-1.5 rounded-lg bg-[#003580] hover:bg-blue-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
                           >
-                            Add transport options
+                            Sync Front Desk Now
                           </button>
                         </div>
                       )}
@@ -1654,8 +2110,12 @@ export function BookingApp({ user, balances, setBalances }: {
                       </div>
                       
                       <div className="space-y-2 border border-slate-200 rounded-xl p-4 bg-white shadow-xs">
-                        <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest block pb-1 border-b border-slate-100">Ledger Details</span>
+                        <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest block pb-1 border-b border-slate-100">Ledger &amp; Check-In Details</span>
                         <div className="flex justify-between items-center py-1">
+                          <span className="text-slate-500">Registered Guest:</span>
+                          <span className="font-semibold text-slate-800">{confirmedBookingData.guestName || guestFullName}</span>
+                        </div>
+                        <div className="flex justify-between items-center py-1 border-t border-slate-100">
                           <span className="text-slate-500">Contact Email:</span>
                           <span className="font-semibold text-slate-800">{confirmedBookingData.email}</span>
                         </div>
@@ -1676,9 +2136,21 @@ export function BookingApp({ user, balances, setBalances }: {
                           <span className="font-mono font-black text-emerald-600 text-sm">{confirmedBookingData.currency} {confirmedBookingData.grandTotal.toLocaleString()}</span>
                         </div>
                       </div>
+
+                      {confirmedBookingData.dispatchRecord && (
+                        <HotelDispatchReceiptPanel
+                          dispatch={confirmedBookingData.dispatchRecord}
+                          onDispatched={(updated) => {
+                            setLatestHotelDispatch(updated);
+                            setConfirmedBookingData((prev: any) =>
+                              prev ? { ...prev, dispatchRecord: updated, pmsConfirmation: updated.pmsConfirmation } : prev
+                            );
+                          }}
+                        />
+                      )}
                       
                       <div className="bg-emerald-50 text-emerald-800 border border-emerald-100 p-3 rounded-xl text-[10px] font-semibold flex items-center gap-1.5 justify-center">
-                        <ShieldCheck className="w-4 h-4 text-emerald-600 animate-pulse" /> Your luxury travel itinerary has been updated in the sub-ledger. Verified contact: {confirmedBookingData.phone}
+                        <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" /> PMS PNR {confirmedBookingData.pmsConfirmation || "SYNCED"} &amp; Digital Key {confirmedBookingData.digitalKeyCode || "ACTIVE"} ready at Front Desk. Zero check-in holds.
                       </div>
                       
                       <button 
@@ -2067,11 +2539,20 @@ export function BookingApp({ user, balances, setBalances }: {
                           </div>
                         </div>
 
-                        {/* Interactive Billing Inputs */}
-                        {/* Interactive Billing Inputs */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4 pt-3 border-t border-slate-200 text-xs">
+                        {/* Interactive Guest Identity & Channel Billing Inputs */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4 pt-3 border-t border-slate-200 text-xs">
                           <div>
-                            <label className="text-[9px] font-black text-slate-500 uppercase tracking-wider block mb-1">Billing Recipient Email</label>
+                            <label className="text-[9px] font-black text-slate-500 uppercase tracking-wider block mb-1">Guest Check-In Legal Name (ID Match)</label>
+                            <input
+                              type="text"
+                              value={guestFullName}
+                              onChange={(e) => setGuestFullName(e.target.value)}
+                              className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 focus:border-[#003580] focus:outline-none font-semibold text-slate-800"
+                              placeholder="e.g. Mr. Asim Aryal"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[9px] font-black text-slate-500 uppercase tracking-wider block mb-1">Confirmation Email</label>
                             <input
                               type="email"
                               value={confirmationEmail}
@@ -2081,7 +2562,7 @@ export function BookingApp({ user, balances, setBalances }: {
                             />
                           </div>
                           <div>
-                            <label className="text-[9px] font-black text-slate-500 uppercase tracking-wider block mb-1">Contact Phone Number (VIP Concierge)</label>
+                            <label className="text-[9px] font-black text-slate-500 uppercase tracking-wider block mb-1">Contact Phone Number (Front Desk SMS)</label>
                             <input
                               type="tel"
                               value={contactPhone}
@@ -2090,6 +2571,14 @@ export function BookingApp({ user, balances, setBalances }: {
                               placeholder="e.g. +61-401044335"
                             />
                           </div>
+                        </div>
+
+                        <div className="mt-4">
+                          <HotelCheckInReadinessCard
+                            hotelName={selectedHotel.name}
+                            hotelLocation={selectedHotel.location}
+                            readiness={checkInReadiness}
+                          />
                         </div>
 
                         {/* Card & Facility Settlement Rail + 1-Tap Benefit Vouchers */}
@@ -2365,30 +2854,159 @@ export function BookingApp({ user, balances, setBalances }: {
                       <h3 className="text-base font-black uppercase text-slate-700 tracking-wider">
                         Luxury {activeService} found in {destination}
                       </h3>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs text-slate-500 font-bold uppercase tracking-wider mr-1">Filter:</span>
-                        <button 
-                          onClick={() => setMinRatingFilter(0)} 
-                          className={`px-3 py-1.5 text-[10px] sm:text-xs font-bold rounded-lg transition-colors cursor-pointer ${minRatingFilter === 0 ? 'bg-[#003580] text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                      {activeService === "stays" ? (
+                        <button
+                          type="button"
+                          id="toggle-stays-cluster-map-btn"
+                          onClick={() => setShowResultsMap((prev) => !prev)}
+                          className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                            showResultsMap
+                              ? 'bg-[#003580] text-white border-[#003580]'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                          }`}
                         >
-                          All
+                          <Map className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{showResultsMap ? `Hide Map (${hotels.length})` : `Clustered Map View (${hotels.length})`}</span>
                         </button>
-                        <button 
-                          onClick={() => setMinRatingFilter(4.8)} 
-                          className={`px-3 py-1.5 text-[10px] sm:text-xs font-bold rounded-lg transition-colors cursor-pointer ${minRatingFilter === 4.8 ? 'bg-[#003580] text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs text-slate-500 font-bold uppercase tracking-wider mr-1">Filter:</span>
+                          <button 
+                            onClick={() => setMinRatingFilter(0)} 
+                            className={`px-3 py-1.5 text-[10px] sm:text-xs font-bold rounded-lg transition-colors cursor-pointer ${minRatingFilter === 0 ? 'bg-[#003580] text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                          >
+                            All
+                          </button>
+                          <button 
+                            onClick={() => setMinRatingFilter(4.8)} 
+                            className={`px-3 py-1.5 text-[10px] sm:text-xs font-bold rounded-lg transition-colors cursor-pointer ${minRatingFilter === 4.8 ? 'bg-[#003580] text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                          >
+                            4.8+ Stars
+                          </button>
+                          <button 
+                            onClick={() => setMinRatingFilter(5)} 
+                            className={`px-3 py-1.5 text-[10px] sm:text-xs font-bold rounded-lg transition-colors cursor-pointer ${minRatingFilter === 5 ? 'bg-amber-500 text-slate-900' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                          >
+                            ★ 5 Star Only
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {activeService === "stays" && (
+                      <BookingHotelFilters
+                        filters={hotelFilters}
+                        onChange={setHotelFilters}
+                        onReset={() => setHotelFilters(DEFAULT_HOTEL_FILTERS)}
+                        totalCount={allDestinationHotels.length}
+                        matchedCount={hotels.length}
+                        currencyCode={globalCur}
+                        formatConverted={formatConverted}
+                      />
+                    )}
+
+                    {activeService === "stays" && showResultsMap && hotels.length > 0 && (
+                      <HotelMapViewer
+                        hotels={hotels}
+                        destinationLabel={destination}
+                        currencyCode={globalCur}
+                        formatConverted={formatConverted}
+                        onSelectHotel={(hotel) => {
+                          setSelectedHotel(hotel);
+                          setShowMap(false);
+                          setIncludeBreakfast(false);
+                          setIncludeLunch(false);
+                          setIncludeDinner(false);
+                          setIncludeAllInclusive(false);
+                        }}
+                      />
+                    )}
+
+                    {activeService === "stays" && comparedHotels.length > 0 && (() => {
+                      const cmpPrices = comparedHotels.map((h) => h.price);
+                      const minCmpPrice = Math.min(...cmpPrices);
+                      const maxCmpPrice = Math.max(...cmpPrices);
+                      const cmpSpread = maxCmpPrice - minCmpPrice;
+                      const sharedAmenitiesCount =
+                        comparedHotels.length >= 2
+                          ? (comparedHotels[0].amenities || []).filter((am) =>
+                              comparedHotels.every((h) =>
+                                (h.amenities || []).some(
+                                  (a) => a.trim().toLowerCase() === am.trim().toLowerCase()
+                                )
+                              )
+                            ).length
+                          : 0;
+
+                      return (
+                        <div
+                          id="hotel-compare-toolbar"
+                          className="bg-white border border-blue-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                         >
-                          4.8+ Stars
-                        </button>
-                        <button 
-                          onClick={() => setMinRatingFilter(5)} 
-                          className={`px-3 py-1.5 text-[10px] sm:text-xs font-bold rounded-lg transition-colors cursor-pointer ${minRatingFilter === 5 ? 'bg-amber-500 text-slate-900' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-xs font-bold text-slate-900">
+                              {comparedHotels.length} hotel{comparedHotels.length > 1 ? 's' : ''} selected for comparison
+                              {comparedHotels.length < 2 ? (
+                                <span className="font-normal text-slate-500"> · Pick at least 1 more to compare side by side</span>
+                              ) : (
+                                <span className="font-mono font-semibold text-[#003580] tabular-nums">
+                                  {' '}· {cmpSpread > 0 ? `${globalCur} ${formatConverted(cmpSpread)}/night spread` : 'Equal nightly rate'} · {sharedAmenitiesCount} shared amenit{sharedAmenitiesCount === 1 ? 'y' : 'ies'}
+                                </span>
+                              )}
+                            </p>
+                            <p className="text-xs text-slate-500 truncate">
+                              {comparedHotels.map((h) => h.name).join(' · ')}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setComparedHotels([])}
+                              className="px-3 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              Clear
+                            </button>
+                            <button
+                              type="button"
+                              id="open-hotel-comparison-btn"
+                              disabled={comparedHotels.length < 2}
+                              onClick={() => setShowComparisonModal(true)}
+                              className={`px-4 py-2 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                                comparedHotels.length >= 2
+                                  ? 'bg-[#003580] hover:bg-blue-800 text-white cursor-pointer'
+                                  : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                              }`}
+                            >
+                              <ArrowLeftRight className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Compare Side-by-Side ({comparedHotels.length})</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {activeService === "stays" && hotels.length === 0 ? (
+                      <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3">
+                        <p className="text-sm font-bold text-slate-900">No hotels match these filter settings</p>
+                        <p className="text-xs text-slate-500">
+                          Widen your nightly price range, distance, rating, or clear selected amenities in {destination}.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setHotelFilters(DEFAULT_HOTEL_FILTERS)}
+                          className="px-4 py-2 bg-[#003580] hover:bg-blue-800 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
                         >
-                          ★ 5 Star Only
+                          Reset All Filters
                         </button>
                       </div>
-                    </div>
+                    ) : (
                     <AnimatePresence mode="popLayout">
-                    {activeDataList.filter((item: any) => (item.stars || item.rating || 0) >= minRatingFilter).map((item: any, idx: number) => (
+                    {(activeService === "stays"
+                      ? hotels
+                      : activeDataList.filter((item: any) => (item.stars || item.rating || 0) >= minRatingFilter)
+                    ).map((item: any, idx: number) => {
+                      const isCompared = activeService === "stays" && comparedHotels.some((h) => h.id === item.id);
+                      return (
                       <motion.div 
                         layout
                         initial={{ opacity: 0, y: 16, scale: 0.98 }}
@@ -2397,7 +3015,9 @@ export function BookingApp({ user, balances, setBalances }: {
                         transition={{ duration: 0.28, delay: idx * 0.03 }}
                         whileHover={{ y: -3, boxShadow: '0 12px 28px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.06)' }} 
                         key={`${item.id || 'booking'}-${idx}`} 
-                        className="bg-white rounded-2xl border border-slate-200 flex flex-col sm:flex-row overflow-hidden hover:shadow-lg transition-all duration-300"
+                        className={`bg-white rounded-2xl border flex flex-col sm:flex-row overflow-hidden hover:shadow-lg transition-all duration-300 ${
+                          isCompared ? 'border-blue-600 ring-2 ring-blue-500/20' : 'border-slate-200'
+                        }`}
                       >
                         <div className="w-full sm:w-64 h-48 bg-slate-100 relative overflow-hidden shrink-0">
                           <img src={item.image} alt={item.name} loading="lazy" onError={(e) => { (e.currentTarget as HTMLImageElement).src = 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="%230f172a"/><text x="50%" y="52%" fill="%2338bdf8" font-family="sans-serif" font-size="18" font-weight="bold" text-anchor="middle">SOVEREIGN HOTEL</text></svg>'; }} className="w-full h-full object-cover transition-transform duration-500 hover:scale-105" />
@@ -2406,7 +3026,7 @@ export function BookingApp({ user, balances, setBalances }: {
                           </div>
                         </div>
                         <div className="flex-1 p-5 flex flex-col justify-between relative">
-                          <div className="absolute top-4 right-4 flex items-center gap-0.5 bg-blue-50 text-[#003580] px-2 py-0.5 rounded border border-blue-100 text-xs font-black">
+                          <div className="absolute top-4 right-4 flex items-center gap-0.5 bg-blue-50 text-[#003580] px-2 py-0.5 rounded border border-blue-100 text-xs font-black font-mono tabular-nums">
                             <span>{item.rating}</span>
                             <span className="text-amber-500">★</span>
                           </div>
@@ -2420,44 +3040,94 @@ export function BookingApp({ user, balances, setBalances }: {
                                 ))}
                               </div>
                             </div>
-                            <span className="text-[10px] text-slate-400 underline block font-semibold hover:text-blue-700 cursor-pointer">{item.location}</span>
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                              <span className="underline font-medium hover:text-blue-700 cursor-pointer">{item.location}</span>
+                              {typeof item.distanceFromCenterKm === 'number' && (
+                                <span className="font-mono tabular-nums">
+                                  <span aria-hidden="true">· </span>
+                                  {item.distanceFromCenterKm.toFixed(1)} km from city center
+                                </span>
+                              )}
+                            </div>
                             <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed font-medium">{item.description}</p>
                           </div>
                           
                           <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between flex-wrap gap-2">
-                            <div className="space-y-1">
-                               <p className="text-[9px] text-[#003580] font-black bg-blue-50 px-2.5 py-0.5 rounded border border-blue-100 inline-block uppercase tracking-wider font-sans leading-none">
-                                 Sovereign approved resort
+                            <div className="space-y-1.5 max-w-md">
+                               <p className="text-[10px] text-[#003580] font-bold uppercase tracking-wider font-sans leading-none">
+                                 Sovereign approved {activeService === "stays" ? "resort" : "partner"}
                                </p>
-                               <div className="text-[9px] text-slate-400 flex items-center gap-2 font-medium">
-                                 <span className="flex items-center gap-0.5"><Wifi className="w-3 h-3 text-emerald-500" /> Free Internet</span>
-                                 <span className="flex items-center gap-0.5"><Waves className="w-3 h-3 text-cyan-500" /> Infinite Pools</span>
-                               </div>
+                               {Array.isArray(item.amenities) && item.amenities.length > 0 ? (
+                                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+                                   {item.amenities.slice(0, 5).map((amenity: string) => {
+                                     const isMatched = (hotelFilters.requiredAmenities || []).some(
+                                       (req) => req.toLowerCase() === amenity.toLowerCase()
+                                     );
+                                     return (
+                                       <span
+                                         key={`${item.id}-am-${amenity}`}
+                                         className={`px-2 py-0.5 rounded-md border ${
+                                           isMatched
+                                             ? 'bg-blue-50 text-[#003580] border-blue-200 font-semibold'
+                                             : 'bg-slate-50 text-slate-600 border-slate-200'
+                                         }`}
+                                       >
+                                         {amenity}
+                                       </span>
+                                     );
+                                   })}
+                                 </div>
+                               ) : (
+                                 <div className="text-[11px] text-slate-500 flex items-center gap-2 font-medium">
+                                   <span className="flex items-center gap-1"><Wifi className="w-3 h-3 text-emerald-500" /> VIP Concierge</span>
+                                   <span className="flex items-center gap-1"><ShieldCheck className="w-3 h-3 text-blue-600" /> Instant Clearance</span>
+                                 </div>
+                               )}
                             </div>
                             <div className="text-right">
                               <p className="text-[9px] text-slate-400 leading-none">Base Offer</p>
-                              <p className="text-xl font-black text-slate-900 leading-none mt-1 font-mono">{globalCur} {formatConverted(item.price)}</p>
+                              <p className="text-xl font-black text-slate-900 leading-none mt-1 font-mono tabular-nums">{globalCur} {formatConverted(item.price)}</p>
                               <p className="text-[8px] text-slate-400 leading-none mt-1">Includes luxury premium levies</p>
-                              <button 
-                                id={`see-avail-hotel-${item.id}`}
-                                onClick={() => {
-                                  setSelectedHotel(item); setShowMap(false);
-                                  // Clean up sub meals selections before viewing
-                                  setIncludeBreakfast(false);
-                                  setIncludeLunch(false);
-                                  setIncludeDinner(false);
-                                  setIncludeAllInclusive(false);
-                                }}
-                                className="bg-[#006ce4] hover:bg-[#0052ad] text-white text-xs font-bold px-4 py-1.5 rounded-lg transition-colors cursor-pointer inline-block mt-2 font-sans select-none"
-                              >
-                                See availability & package options
-                              </button>
+                              <div className="flex items-center justify-end gap-2 mt-2">
+                                {activeService === "stays" && (
+                                  <button
+                                    type="button"
+                                    id={`compare-hotel-${item.id}`}
+                                    onClick={() => toggleCompareHotel(item)}
+                                    aria-pressed={isCompared}
+                                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                                      isCompared
+                                        ? 'bg-blue-50 border-blue-600 text-[#003580]'
+                                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    {isCompared && <Check className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />}
+                                    <span>{isCompared ? 'Selected' : 'Compare'}</span>
+                                  </button>
+                                )}
+                                <button 
+                                  id={`see-avail-hotel-${item.id}`}
+                                  onClick={() => {
+                                    setSelectedHotel(item); setShowMap(false);
+                                    // Clean up sub meals selections before viewing
+                                    setIncludeBreakfast(false);
+                                    setIncludeLunch(false);
+                                    setIncludeDinner(false);
+                                    setIncludeAllInclusive(false);
+                                  }}
+                                  className="bg-[#006ce4] hover:bg-[#0052ad] text-white text-xs font-bold px-4 py-1.5 rounded-lg transition-colors cursor-pointer inline-block font-sans select-none whitespace-nowrap shrink-0"
+                                >
+                                  See availability & package options
+                                </button>
+                              </div>
                             </div>
                           </div>
                         </div>
                       </motion.div>
-                    ))}
+                    );
+                    })}
                     </AnimatePresence>
+                    )}
                   </motion.div>
                 )}
                 </AnimatePresence>
@@ -2916,6 +3586,32 @@ export function BookingApp({ user, balances, setBalances }: {
           </motion.div>
         )}
       </AnimatePresence>
+
+      <HotelComparisonModal
+        isOpen={showComparisonModal}
+        hotels={comparedHotels}
+        onClose={() => setShowComparisonModal(false)}
+        onRemoveHotel={(id) => {
+          setComparedHotels((prev) => {
+            const next = prev.filter((h) => h.id !== id);
+            if (next.length < 2) setShowComparisonModal(false);
+            return next;
+          });
+        }}
+        onSelectStay={(hotel) => {
+          setShowComparisonModal(false);
+          setSelectedHotel(hotel);
+          setShowMap(false);
+          setIncludeBreakfast(false);
+          setIncludeLunch(false);
+          setIncludeDinner(false);
+          setIncludeAllInclusive(false);
+        }}
+        currencyCode={globalCur}
+        formatConverted={formatConverted}
+        nightsCount={calculatedNights}
+        roomsCount={roomsCount}
+      />
 
       <EmailPreviewModal data={previewEmail} onClose={() => setPreviewEmail(null)} />
     </div>

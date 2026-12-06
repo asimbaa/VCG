@@ -4,7 +4,7 @@ import {
   CreditCard, ShieldCheck, Zap, ArrowRight, RefreshCw, Send, CheckCircle2, 
   Smartphone, Eye, EyeOff, Copy, QrCode, Wifi, Cloud, Lock, Unlock, Globe,
   Sparkles, ExternalLink, Flame, ShieldAlert, Cpu, ShoppingBag, TrendingUp,
-  Leaf, Share2, Plus, Search, ChevronDown, ChevronUp
+  Leaf, Share2, Plus, Search, ChevronDown, ChevronUp, Landmark, ArrowDownLeft, ArrowUpRight
 } from 'lucide-react';
 import { useGlobalCurrency } from '../../contexts/CurrencyContext';
 import { NFCTapModal } from '../pay/NFCTapModal';
@@ -34,6 +34,12 @@ import { EasyPayPurchaseModal } from './EasyPayPurchaseModal';
 import { IOSAppleWalletCardDeck } from './IOSAppleWalletCardDeck';
 import { ShareCardModal } from './ShareCardModal';
 import { IssueCardStudioModal } from './IssueCardStudioModal';
+import { ScannedCardFundingPanel } from './ScannedCardFundingPanel';
+import { PersonalBankTransferPanel } from './PersonalBankTransferPanel';
+import { RewardsReaperAndBenefitsPanel } from './RewardsReaperAndBenefitsPanel';
+import { SendAndReceiveFundsModal } from './SendAndReceiveFundsModal';
+import { CardCashWithdrawalModal } from './CardCashWithdrawalModal';
+import { scannedCardService } from '../../services/scannedCardService';
 import toast from 'react-hot-toast';
 
 export interface BankCard {
@@ -534,22 +540,42 @@ export const normalizeCard = (c: any): BankCard => {
     formFactor: c?.formFactor || 'virtual_and_physical',
     vipPerks: Array.isArray(c?.vipPerks) ? c.vipPerks : undefined,
     shareable: c?.shareable !== false,
+    cashbackRate: typeof c?.cashbackRate === 'number' ? c.cashbackRate : 0.055,
+    apyInterestRate: typeof c?.apyInterestRate === 'number' ? c.apyInterestRate : 0.055,
+    accumulatedCashback: typeof c?.accumulatedCashback === 'number' ? c.accumulatedCashback : 0,
+    accruedInterest: typeof c?.accruedInterest === 'number' ? c.accruedInterest : 0,
+    rewardsPoints: typeof c?.rewardsPoints === 'number' ? c.rewardsPoints : 0,
   };
 };
 
 export const VBankVirtualCreditCards: React.FC = () => {
   const { formatConverted: format, currency, setCurrency } = useGlobalCurrency() as any;
+  const [unifiedCards, setUnifiedCards] = useState<UnifiedBankCard[]>(() =>
+    unifiedBankCardSync.getCards()
+  );
   const [cards, setCards] = useState<BankCard[]>(() => {
     const unified = unifiedBankCardSync.getCards();
     if (unified.length > 0) return unified.map(normalizeCard);
     return INITIAL_CARDS.map(normalizeCard);
   });
+  const [activePaymentCardId, setActivePaymentCardId] = useState<string>(() =>
+    unifiedBankCardSync.getActivePaymentCardId()
+  );
 
   useEffect(() => {
     const unsub = unifiedBankCardSync.subscribe((nextUnified) => {
+      setUnifiedCards(nextUnified);
       setCards(nextUnified.map(normalizeCard));
     });
-    return unsub;
+    const onActiveChanged = (e: any) => {
+      const nextId = e?.detail?.cardId || unifiedBankCardSync.getActivePaymentCardId();
+      if (nextId) setActivePaymentCardId(nextId);
+    };
+    window.addEventListener('valourian_active_payment_card_changed', onActiveChanged);
+    return () => {
+      unsub();
+      window.removeEventListener('valourian_active_payment_card_changed', onActiveChanged);
+    };
   }, []);
 
   const [selectedCopyModalCard, setSelectedCopyModalCard] = useState<any | null>(null);
@@ -579,11 +605,22 @@ export const VBankVirtualCreditCards: React.FC = () => {
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [selectedShareCard, setSelectedShareCard] = useState<BankCard | null>(null);
   const [isIssueStudioOpen, setIsIssueStudioOpen] = useState(false);
+  const [isSendReceiveModalOpen, setIsSendReceiveModalOpen] = useState(false);
+  const [sendReceiveInitialTab, setSendReceiveInitialTab] = useState<'send' | 'receive'>('send');
+  const [sendReceiveCardId, setSendReceiveCardId] = useState<string | undefined>(undefined);
+  const [isAtmCashModalOpen, setIsAtmCashModalOpen] = useState(false);
+  const [atmCashCardId, setAtmCashCardId] = useState<string | undefined>(undefined);
   const [showVaultToolsDrawer, setShowVaultToolsDrawer] = useState(false);
   const [expandedCardControls, setExpandedCardControls] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [networkFilter, setNetworkFilter] = useState<'all' | 'Mastercard' | 'Visa' | 'AMEX'>('all');
   const [listCategoryFilter, setListCategoryFilter] = useState<'all' | 'debit' | 'credit'>('all');
+
+  const handleMakeCardReady = (cardId: string, cardName: string) => {
+    unifiedBankCardSync.ensureCardReady(cardId);
+    setActivePaymentCardId(cardId);
+    toast.success(`${cardName} unlocked, copied & set Active Ready across all devices.`);
+  };
 
   const handleRefillCard = (cardId: string) => {
     const existing = cards.find((c) => c.id === cardId);
@@ -744,6 +781,7 @@ export const VBankVirtualCreditCards: React.FC = () => {
   // Reveal Details State
   const [revealedCards, setRevealedCards] = useState<Record<string, boolean>>({});
   const [nfcSelectedCardId, setNfcSelectedCardId] = useState<string | null>(null);
+  const [selectedBankTransferCardId, setSelectedBankTransferCardId] = useState<string | null>(null);
 
   const toggleReveal = (id: string) => {
     setRevealedCards(prev => ({ ...prev, [id]: !prev[id] }));
@@ -796,8 +834,7 @@ export const VBankVirtualCreditCards: React.FC = () => {
     const prefix = num.length >= 4 ? num.slice(0, 4) : '••••';
     const suffix = num.length >= 4 ? num.slice(-4) : num || '••••';
     navigator.clipboard.writeText(num || (card as any)?.last4 || '');
-    toast.success(`Card ${prefix}...${suffix} copied for app.link.com! Opening Link...`);
-    window.open(LINK_COM_APP_URL, '_blank');
+    toast.success(`Card ${prefix}...${suffix} copied for app.link.com! Paste directly in Link wallet.`);
   };
 
   const startCameraScan = () => {
@@ -811,15 +848,19 @@ export const VBankVirtualCreditCards: React.FC = () => {
         clearInterval(interval);
         handleScanSuccess();
       }
-    }, 300);
+    }, 240);
   };
 
   const handleScanSuccess = () => {
     setIsScanning(false);
-    toast.success('Card scanned successfully via OCR Engine');
-    setManualCardNumber(`4111 1111 1111 ${Math.floor(1000 + Math.random() * 9000)}`);
-    setManualCardExpiry('12/30');
-    setManualCardCVC('123');
+    const scanned = scannedCardService.scanAndSaveCard({
+      scannedMethod: 'camera_ocr',
+      initialBalance: 0,
+    });
+    setManualCardNumber(scanned.pan);
+    setManualCardExpiry(scanned.expiry);
+    setManualCardCVC(scanned.cvv);
+    toast.success(`Scanned ${scanned.network} •••• ${scanned.last4} (${scanned.bankName}) — Luhn Mod-10 Verified!`);
   };
 
   const convertAmount = (amount: number, from: string, to: string) => {
@@ -829,12 +870,12 @@ export const VBankVirtualCreditCards: React.FC = () => {
   };
 
   const handleNfcRefund = async () => {
-    const amountNum = parseFloat(refundAmount);
-    if (isNaN(amountNum) || amountNum <= 0) {
+    const amountNum = Math.round(parseFloat(refundAmount) * 100) / 100;
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
       toast.error('Invalid transaction amount.');
       return;
     }
-    
+
     if (txType === 'refund' && (!selectedSource || amountNum > selectedSource.balance)) {
       toast.error('Insufficient virtual balance for refund/deposit.');
       return;
@@ -845,18 +886,29 @@ export const VBankVirtualCreditCards: React.FC = () => {
 
     try {
       let destCard = selectedDestination;
-      
-      if (!destCard && manualCardNumber.length > 14) {
-         destCard = {
-           id: `PHYS-MANUAL-${Math.random().toString(36).slice(2)}`,
-           name: "External Bank Card",
-           number: manualCardNumber,
-           balance: txType === 'pay' ? amountNum * 2 : 0,
-           limit: 'unlimited',
-           type: 'physical', currency: 'AUD', status: 'active',
-           cvv: manualCardCVC,
-           expiry: manualCardExpiry || '12/28'
-         };
+      let externalScannedId: string | null = null;
+
+      if (!destCard && manualCardNumber.replace(/\D/g, '').length >= 13) {
+        const scanned = scannedCardService.scanAndSaveCard({
+          cardNumber: manualCardNumber,
+          expiry: manualCardExpiry || '12/30',
+          cvv: manualCardCVC || '842',
+          scannedMethod: 'manual',
+        });
+        externalScannedId = scanned.id;
+        destCard = {
+          id: scanned.id,
+          name: scanned.label,
+          number: scanned.pan,
+          fullNumber: scanned.rawPan,
+          balance: scanned.balance,
+          limit: 'unlimited',
+          type: 'physical',
+          currency: 'AUD',
+          status: 'active',
+          cvv: scanned.cvv,
+          expiry: scanned.expiry,
+        };
       }
 
       if (!destCard) {
@@ -865,37 +917,53 @@ export const VBankVirtualCreditCards: React.FC = () => {
 
       setNfcState('processing');
       setNfcMessage('Authenticating EMV chip cryptographic handshake...');
-      await new Promise(r => setTimeout(r, 1200));
+      await new Promise((r) => setTimeout(r, 750));
 
       setNfcMessage('Establishing APCA / Visa Direct / Mastercard Send settlement pathway...');
-      await new Promise(r => setTimeout(r, 1200));
+      await new Promise((r) => setTimeout(r, 750));
 
       if (txType === 'refund') {
-        setCards(prev => prev.map(c => {
-          if (c.id === selectedSource?.id) {
-            return { ...c, balance: c.balance - amountNum };
-          }
-          if (c.id === destCard?.id) {
-            return { ...c, balance: c.balance + amountNum };
-          }
-          return c;
-        }));
+        if (externalScannedId && selectedSource) {
+          const res = await scannedCardService.addFundsToScannedCard({
+            scannedCardId: externalScannedId,
+            sourceCardId: selectedSource.id,
+            amountAUD: amountNum,
+            note: 'NFC & EMV Instant Push to Scanned Card',
+          });
+          if (!res.success) throw new Error(res.error || 'Transfer failed.');
+        } else if (selectedSource && destCard) {
+          const xfer = unifiedBankCardSync.transferBetweenCards(
+            selectedSource.id,
+            destCard.id,
+            amountNum,
+            'NFC & EMV Direct Card Push'
+          );
+          if (!xfer.success) throw new Error(xfer.error || 'Transfer failed.');
+        }
         setNfcState('success');
-        const destLast4 = (destCard as any)?.last4 || String(destCard?.fullNumber || destCard?.number || '').replace(/\s+/g, '').slice(-4) || '••••';
+        const destLast4 =
+          (destCard as any)?.last4 ||
+          String(destCard?.fullNumber || destCard?.number || '').replace(/\s+/g, '').slice(-4) ||
+          '••••';
         setNfcMessage(`Successfully transferred ${format(amountNum)} to ${destCard?.name || 'Card'} (${destLast4}) via NFC Direct!`);
         toast.success(`Transferred ${format(amountNum)} via Instant Australian APCA & Global Rails!`);
       } else {
-        setCards(prev => prev.map(c => {
-          if (c.id === selectedSource?.id) {
-            return { ...c, balance: c.balance + amountNum };
-          }
-          if (c.id === destCard?.id) {
-            return { ...c, balance: Math.max(0, c.balance - amountNum) };
-          }
-          return c;
-        }));
+        if (selectedSource && destCard && !externalScannedId) {
+          const pullRes = unifiedBankCardSync.transferBetweenCards(
+            destCard.id,
+            selectedSource.id,
+            amountNum,
+            'NFC & EMV Card Pull into Virtual Card'
+          );
+          if (!pullRes.success) throw new Error(pullRes.error || 'Pull failed.');
+        } else if (selectedSource) {
+          unifiedBankCardSync.updateCard(selectedSource.id, (c) => ({
+            ...c,
+            balance: Math.round((c.balance + amountNum) * 100) / 100,
+          }));
+        }
         setNfcState('success');
-        setNfcMessage(`Successfully charged ${format(amountNum)} from physical card into Treasury!`);
+        setNfcMessage(`Successfully charged ${format(amountNum)} from physical card into Virtual Treasury!`);
         toast.success(`Charged ${format(amountNum)} into Treasury!`);
       }
 
@@ -1026,6 +1094,28 @@ export const VBankVirtualCreditCards: React.FC = () => {
                 </button>
                 <button
                   onClick={() => {
+                    setSendReceiveInitialTab('send');
+                    setSendReceiveCardId(activePaymentCardId);
+                    setIsSendReceiveModalOpen(true);
+                  }}
+                  className="min-h-[44px] bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/40 text-indigo-200 text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <ArrowUpRight className="w-4 h-4 text-indigo-300" />
+                  <span>Send Funds</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setSendReceiveInitialTab('receive');
+                    setSendReceiveCardId(activePaymentCardId);
+                    setIsSendReceiveModalOpen(true);
+                  }}
+                  className="min-h-[44px] bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <ArrowDownLeft className="w-4 h-4 text-emerald-300" />
+                  <span>Receive Funds</span>
+                </button>
+                <button
+                  onClick={() => {
                     setSelectedShareCard(cards[0] || null);
                     setIsShareModalOpen(true);
                   }}
@@ -1040,6 +1130,17 @@ export const VBankVirtualCreditCards: React.FC = () => {
                 >
                   <Smartphone className="w-4 h-4 text-emerald-400" />
                   <span>Tap to Phone &amp; Fund</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setAtmCashCardId(activePaymentCardId);
+                    setIsAtmCashModalOpen(true);
+                  }}
+                  className="min-h-[44px] bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-200 text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer"
+                  title="Withdraw physical cash via any ATM or Bank Branch (NAB, CBA, Westpac, ANZ, Macquarie)"
+                >
+                  <Landmark className="w-4 h-4 text-emerald-300" />
+                  <span>ATM &amp; Bank Cash</span>
                 </button>
                 <button
                   onClick={() => smsEmailDispatchService.dispatchAllCardsPackage(cards)}
@@ -1190,6 +1291,29 @@ export const VBankVirtualCreditCards: React.FC = () => {
           onOpenIssueStudio={() => setIsIssueStudioOpen(true)}
         />
 
+        {/* Continuous One-Tap Rewards Harvester & Multi-Device High Benefits Engine */}
+        <RewardsReaperAndBenefitsPanel
+          cards={unifiedCards}
+          activeCardId={activePaymentCardId}
+          onOpenBenefitsModal={() => {
+            setBenefitsModalInitialTab('cashback');
+            setIsBenefitsModalOpen(true);
+          }}
+          onOpenRateExpansion={() => {
+            setRateExpansionInitialCardId(activePaymentCardId);
+            setIsRateExpansionModalOpen(true);
+          }}
+          onOpenSendReceive={(tab) => {
+            setSendReceiveInitialTab(tab);
+            setSendReceiveCardId(activePaymentCardId);
+            setIsSendReceiveModalOpen(true);
+          }}
+          onOpenAtmCash={() => {
+            setAtmCashCardId(activePaymentCardId);
+            setIsAtmCashModalOpen(true);
+          }}
+        />
+
         {/* Main Grid: Card Stack + Operations Panel */}
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
           {/* Card Stack (2 Columns) */}
@@ -1304,13 +1428,38 @@ export const VBankVirtualCreditCards: React.FC = () => {
                           {card.type === 'virtual' ? <Cloud className="w-6 h-6" /> : <CreditCard className="w-6 h-6" />}
                         </div>
                         <div className="min-w-0">
-                          <h3 className="text-white font-bold text-base leading-snug">{card.name}</h3>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-white font-bold text-base leading-snug">{card.name}</h3>
+                            {activePaymentCardId === card.id && !isFrozen ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/35">
+                                <CheckCircle2 className="w-3 h-3" /> Default Ready
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleMakeCardReady(card.id, card.name)}
+                                className="inline-flex items-center gap-1 text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-800 hover:bg-emerald-500/20 text-slate-300 hover:text-emerald-300 border border-slate-700 hover:border-emerald-500/40 transition-colors cursor-pointer"
+                                title="Unfreeze, enable all rails, copy credentials & make Default Active Card"
+                              >
+                                <Zap className="w-2.5 h-2.5 text-amber-400" />
+                                {isFrozen ? 'Unfreeze & Ready' : 'Set Ready'}
+                              </button>
+                            )}
+                          </div>
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono text-slate-400 mt-0.5">
                             <span className="text-indigo-300 font-semibold uppercase">
                               {card.cardCategory === 'debit' ? 'Bank Debit' : 'Bank Credit'}
                             </span>
                             <span>·</span>
                             <span>{card.network || 'Mastercard'}</span>
+                            <span>·</span>
+                            <span className="text-emerald-400">
+                              {(((card.cashbackRate || 0.055) * 100)).toFixed(1)}% Cashback
+                            </span>
+                            <span>·</span>
+                            <span className="text-sky-400">
+                              {(((card.apyInterestRate || 0.055) * 100)).toFixed(2)}% APY
+                            </span>
                             <span>·</span>
                             <span className="text-emerald-400 flex items-center gap-1">
                               <Leaf className="w-3 h-3" /> Net -1.25x CO₂
@@ -1366,11 +1515,96 @@ export const VBankVirtualCreditCards: React.FC = () => {
                             </button>
                           </div>
 
-                          {/* Australian Details: BSB & Account */}
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-2 text-xs font-mono text-slate-400 tabular-nums">
-                            <span>BSB: <strong className="text-emerald-400">{card.bsb || '021-000'}</strong></span>
-                            <span>ACC: <strong className="text-emerald-400">{card.accountNumber || '8499210045'}</strong></span>
-                            <span>PAYID: <strong className="text-indigo-300">{card.payId || TARGET_LINK_EMAIL}</strong></span>
+                          {/* Instant Split-Field Copy Chips for Merchants Everywhere */}
+                          <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[11px] font-mono tabular-nums">
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(cleanNum.replace(/\s+/g, ''), 'PAN (Digits Only)')}
+                              className="inline-flex items-center gap-1 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border border-indigo-500/30 px-2 py-0.5 rounded-md cursor-pointer transition-colors"
+                              title="Copy Card Number without spaces"
+                            >
+                              <Copy className="w-2.5 h-2.5 text-indigo-300" />
+                              <span>No-Space PAN</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(card.expiry || '12/28', 'Expiry (MM/YY)')}
+                              className="inline-flex items-center gap-1 bg-slate-950/70 hover:bg-slate-800 text-slate-200 border border-slate-700 px-2 py-0.5 rounded-md cursor-pointer transition-colors"
+                              title="Click to copy Expiry MM/YY"
+                            >
+                              <span>EXP: <strong className="text-white">{card.expiry || '12/28'}</strong></span>
+                              <Copy className="w-2.5 h-2.5 text-slate-400" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(card.dynamicCvv || card.cvv || '843', 'Security Code (CVV/CID)')}
+                              className="inline-flex items-center gap-1 bg-slate-950/70 hover:bg-slate-800 text-slate-200 border border-slate-700 px-2 py-0.5 rounded-md cursor-pointer transition-colors"
+                              title="Click to copy Security Code (CVV/CID)"
+                            >
+                              <span>CVV: <strong className="text-amber-300">{isRevealed ? (card.dynamicCvv || card.cvv || '843') : '•••'}</strong></span>
+                              <Copy className="w-2.5 h-2.5 text-amber-300" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard((card as { holder?: string }).holder || 'MR. ASIM ARYAL', 'Cardholder Name')}
+                              className="inline-flex items-center gap-1 bg-slate-950/70 hover:bg-slate-800 text-slate-300 border border-slate-800 px-2 py-0.5 rounded-md cursor-pointer transition-colors"
+                              title="Click to copy Cardholder Name"
+                            >
+                              <span>Holder</span>
+                              <Copy className="w-2.5 h-2.5 text-slate-500" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard('Unit 712, 15 Barton Rd, Artarmon NSW 2064, Australia', 'Billing Address')}
+                              className="inline-flex items-center gap-1 bg-slate-950/70 hover:bg-slate-800 text-slate-300 border border-slate-800 px-2 py-0.5 rounded-md cursor-pointer transition-colors"
+                              title="Click to copy Billing Address"
+                            >
+                              <span>Address (2064)</span>
+                              <Copy className="w-2.5 h-2.5 text-slate-500" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(TARGET_LINK_EMAIL, 'Email')}
+                              className="inline-flex items-center gap-1 bg-slate-950/70 hover:bg-slate-800 text-slate-300 border border-slate-800 px-2 py-0.5 rounded-md cursor-pointer transition-colors"
+                              title="Click to copy Email"
+                            >
+                              <span>Email</span>
+                              <Copy className="w-2.5 h-2.5 text-slate-500" />
+                            </button>
+                          </div>
+
+                          {/* Australian Linked Bank Account Details: 1-Click Copy BSB, Account & PayID */}
+                          <div className="flex flex-wrap items-center gap-2 mt-2 text-xs font-mono text-slate-400 tabular-nums">
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(card.bsb || '021-000', 'BSB')}
+                              className="inline-flex items-center gap-1 bg-slate-950/70 hover:bg-slate-800 border border-slate-800 px-2 py-0.5 rounded-md cursor-pointer transition-colors"
+                              title="Click to copy BSB"
+                            >
+                              <span>BSB:</span>
+                              <strong className="text-emerald-400">{card.bsb || '021-000'}</strong>
+                              <Copy className="w-2.5 h-2.5 text-slate-500" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(card.accountNumber || '8499210045', 'Account Number')}
+                              className="inline-flex items-center gap-1 bg-slate-950/70 hover:bg-slate-800 border border-slate-800 px-2 py-0.5 rounded-md cursor-pointer transition-colors"
+                              title="Click to copy Account Number"
+                            >
+                              <span>ACC:</span>
+                              <strong className="text-emerald-400">{card.accountNumber || '8499210045'}</strong>
+                              <Copy className="w-2.5 h-2.5 text-slate-500" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(card.payId || TARGET_LINK_EMAIL, 'PayID')}
+                              className="inline-flex items-center gap-1 bg-slate-950/70 hover:bg-slate-800 border border-slate-800 px-2 py-0.5 rounded-md cursor-pointer transition-colors"
+                              title="Click to copy PayID"
+                            >
+                              <span>PAYID:</span>
+                              <strong className="text-indigo-300">{card.payId || TARGET_LINK_EMAIL}</strong>
+                              <Copy className="w-2.5 h-2.5 text-slate-500" />
+                            </button>
                           </div>
 
                           {/* Revealed Expiry and CVV */}
@@ -1463,7 +1697,46 @@ export const VBankVirtualCreditCards: React.FC = () => {
                             className="min-h-[40px] text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer font-bold transition-all"
                           >
                             <Copy className="w-3.5 h-3.5 text-emerald-400" />
-                            <span>POS Details</span>
+                            <span>Copy &amp; Merchants</span>
+                          </button>
+
+                          <button
+                            onClick={() => {
+                              setSelectedBankTransferCardId(card.id);
+                              document
+                                .getElementById('personal-bank-transfer-panel')
+                                ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            }}
+                            className="min-h-[40px] text-xs bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/35 px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer font-bold transition-all"
+                            title="Transfer funds from this virtual card to personal bank accounts"
+                          >
+                            <Landmark className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>To Bank</span>
+                          </button>
+
+                          <button
+                            onClick={() => {
+                              setSendReceiveInitialTab('receive');
+                              setSendReceiveCardId(card.id);
+                              setIsSendReceiveModalOpen(true);
+                            }}
+                            className="min-h-[40px] text-xs bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-200 border border-cyan-500/30 px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer font-bold transition-all"
+                            title="Accept and receive instant funds directly onto this card"
+                          >
+                            <ArrowDownLeft className="w-3.5 h-3.5 text-cyan-300" />
+                            <span>Receive</span>
+                          </button>
+
+                          <button
+                            onClick={() => {
+                              setAtmCashCardId(card.id);
+                              setIsAtmCashModalOpen(true);
+                            }}
+                            className="min-h-[40px] text-xs bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer font-bold transition-all"
+                            title="Withdraw physical cash with this card at any ATM or Bank Branch ($0 fee + 5.5%+ Cashback)"
+                          >
+                            <Landmark className="w-3.5 h-3.5 text-amber-300" />
+                            <span>ATM Cash</span>
                           </button>
                         </div>
 
@@ -1609,8 +1882,11 @@ export const VBankVirtualCreditCards: React.FC = () => {
             </div>
           </div>
 
-          {/* Right Column: NFC / Direct Clearance & Fast Sync Hub */}
+          {/* Right Column: Scanned Cards Funding + Link.com Sync + NFC Push/Pull */}
           <div className="space-y-6">
+            {/* Scanned Physical Card Vault & Add Funds Studio */}
+            <ScannedCardFundingPanel virtualCards={cards as UnifiedBankCard[]} />
+
             {/* Link.com Fast Master Push Box */}
             <div className="bg-gradient-to-br from-emerald-950/40 to-slate-900 border border-emerald-500/30 rounded-2xl p-6 shadow-xl">
               <div className="flex items-center gap-2 mb-3">
@@ -1628,12 +1904,14 @@ export const VBankVirtualCreditCards: React.FC = () => {
                 >
                   <RefreshCw className="w-4 h-4" /> Open 38+ Card Sync Wizard
                 </button>
-                <button
-                  onClick={() => window.open(LINK_COM_APP_URL, '_blank')}
+                <a
+                  href={LINK_COM_APP_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-medium flex items-center justify-center gap-2 transition-all cursor-pointer"
                 >
                   <ExternalLink className="w-3.5 h-3.5" /> Launch app.link.com Directly
-                </button>
+                </a>
               </div>
             </div>
 
@@ -1728,6 +2006,12 @@ export const VBankVirtualCreditCards: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* Dedicated Personal Bank Accounts Interbank Transfer Hub (Each Bank) */}
+        <PersonalBankTransferPanel
+          virtualCards={cards as UnifiedBankCard[]}
+          preSelectedCardId={selectedBankTransferCardId}
+        />
       </div>
 
       <CrossPlatformCardWalletModal
@@ -1823,6 +2107,19 @@ export const VBankVirtualCreditCards: React.FC = () => {
           setSelectedShareCard(c);
           setIsShareModalOpen(true);
         }}
+      />
+
+      <SendAndReceiveFundsModal
+        isOpen={isSendReceiveModalOpen}
+        onClose={() => setIsSendReceiveModalOpen(false)}
+        initialTab={sendReceiveInitialTab}
+        initialCardId={sendReceiveCardId}
+      />
+
+      <CardCashWithdrawalModal
+        isOpen={isAtmCashModalOpen}
+        onClose={() => setIsAtmCashModalOpen(false)}
+        initialCardId={atmCashCardId}
       />
     </>
   );

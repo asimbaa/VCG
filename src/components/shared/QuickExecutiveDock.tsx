@@ -21,7 +21,8 @@ import {
   Share2,
   Plus,
   Car,
-  Utensils
+  Utensils,
+  Landmark
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
@@ -42,6 +43,8 @@ const GlobalMerchantPOSModal = React.lazy(() => import("../bank/GlobalMerchantPO
 const CardBenefitsShowcaseModal = React.lazy(() => import("../bank/CardBenefitsShowcaseModal").then(m => ({ default: m.CardBenefitsShowcaseModal })));
 const ShareCardModal = React.lazy(() => import("../bank/ShareCardModal").then(m => ({ default: m.ShareCardModal })));
 const IssueCardStudioModal = React.lazy(() => import("../bank/IssueCardStudioModal").then(m => ({ default: m.IssueCardStudioModal })));
+const CardCashWithdrawalModal = React.lazy(() => import("../bank/CardCashWithdrawalModal").then(m => ({ default: m.CardCashWithdrawalModal })));
+const AITokensAndAutoOpsModal = React.lazy(() => import("../bank/AITokensAndAutoOpsModal").then(m => ({ default: m.AITokensAndAutoOpsModal })));
 import { smsEmailDispatchService } from "../../services/smsEmailDispatchService";
 
 interface QuickExecutiveDockProps {
@@ -60,6 +63,8 @@ export function QuickExecutiveDock({ onNavigate, activeTab }: QuickExecutiveDock
   const [showBenefitsModal, setShowBenefitsModal] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
   const [showIssueStudio, setShowIssueStudio] = useState(false);
+  const [showAtmCashModal, setShowAtmCashModal] = useState(false);
+  const [showAiTokensModal, setShowAiTokensModal] = useState(false);
   const [cards, setCards] = useState<UnifiedBankCard[]>(() => unifiedBankCardSync.getCards());
   const [selectedCardIdx, setSelectedCardIdx] = useState(0);
 
@@ -153,12 +158,30 @@ export function QuickExecutiveDock({ onNavigate, activeTab }: QuickExecutiveDock
           </button>
 
           <button
+            onClick={() => setShowAtmCashModal(true)}
+            className="compact-touch whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 text-[11px] font-bold flex items-center gap-1.5 transition-colors shadow-sm cursor-pointer"
+            title="Withdraw cash at NAB, CBA, Westpac, ANZ, or Macquarie ATMs & Bank Branches ($0 fee)"
+          >
+            <Landmark className="w-3 h-3 text-amber-300" />
+            <span>ATM &amp; Cash</span>
+          </button>
+
+          <button
             onClick={() => setShowAutoLoginModal(true)}
             className="compact-touch whitespace-nowrap shrink-0 hidden sm:flex px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-amber-500/20 to-emerald-500/20 hover:from-amber-500/30 hover:to-emerald-500/30 text-amber-300 border border-amber-500/40 text-[11px] font-bold items-center gap-1.5 transition-colors shadow-sm cursor-pointer"
             title="Auto-Login and 1-Click Card Vault for Amazon, Tesla, Uber, Uber Eats, Apple, Qantas with asim.nsw@gmail.com"
           >
             <ShoppingBag className="w-3 h-3 text-amber-400" />
             <span>Apps Auto-Login</span>
+          </button>
+
+          <button
+            onClick={() => setShowAiTokensModal(true)}
+            className="compact-touch whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-indigo-500/25 to-emerald-500/25 hover:from-indigo-500/35 hover:to-emerald-500/35 text-emerald-200 border border-emerald-500/40 text-[11px] font-black flex items-center gap-1.5 transition-colors shadow-sm cursor-pointer"
+            title="Buy Super-Immense AI Tokens & Trigger Auto-Publish, Auto-Update & Auto-Purchase"
+          >
+            <Cpu className="w-3 h-3 text-emerald-400" />
+            <span>AI Tokens &amp; Auto-Ops</span>
           </button>
 
           <button
@@ -378,51 +401,104 @@ export function QuickExecutiveDock({ onNavigate, activeTab }: QuickExecutiveDock
                   <span className="font-bold text-white tracking-widest">{activeCard.network}</span>
                 </div>
 
-                <div className="font-mono text-lg sm:text-xl font-bold tracking-widest text-white flex items-center justify-between tabular-nums">
+                <div className="font-mono text-lg sm:text-xl font-bold tracking-widest text-white flex items-center justify-between gap-2 tabular-nums">
                   <span>{activeCard.fullNumber}</span>
-                  <button
-                    onClick={() => handleCopy(activeCard.fullNumber, "Card Number")}
-                    className="p-1.5 text-slate-400 hover:text-emerald-400 transition-colors cursor-pointer"
-                    title="Copy Card Number"
-                  >
-                    {copiedLabel === "Card Number" ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(activeCard.fullNumber.replace(/\s+/g, ""), "Card Number (No Spaces)")}
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-indigo-300 cursor-pointer"
+                      title="Copy digits without spaces"
+                    >
+                      Digits
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(activeCard.fullNumber, "Card Number")}
+                      className="p-1.5 text-slate-400 hover:text-emerald-400 transition-colors cursor-pointer"
+                      title="Copy Card Number"
+                    >
+                      {copiedLabel === "Card Number" ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-3 gap-2 text-xs font-mono pt-2 border-t border-slate-800">
-                  <div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(TARGET_LINK_HOLDER, "Cardholder Name")}
+                    className="text-left hover:bg-slate-800/70 rounded-lg p-1 -m-1 transition-colors cursor-pointer"
+                    title="Click to copy Holder"
+                  >
                     <span className="text-[9px] text-slate-400 uppercase block">Holder</span>
                     <strong className="text-white text-xs truncate block">{TARGET_LINK_HOLDER}</strong>
+                  </button>
+                  <div className="hover:bg-slate-800/70 rounded-lg p-1 -m-1 transition-colors">
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(activeCard.expiry, "Expiry Date")}
+                      className="text-left w-full cursor-pointer"
+                      title="Click to copy MM/YY"
+                    >
+                      <span className="text-[9px] text-slate-400 uppercase block">Expires</span>
+                      <strong className="text-white text-xs block tabular-nums">{activeCard.expiry}</strong>
+                    </button>
+                    <div className="flex items-center gap-1 mt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCopy((activeCard.expiry || "12/28").split("/")[0], "Exp Month (MM)")}
+                        className="text-[9px] bg-slate-800 hover:bg-slate-700 text-emerald-300 px-1 rounded cursor-pointer"
+                      >
+                        MM
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy((activeCard.expiry || "12/28").split("/")[1], "Exp Year (YY)")}
+                        className="text-[9px] bg-slate-800 hover:bg-slate-700 text-emerald-300 px-1 rounded cursor-pointer"
+                      >
+                        YY
+                      </button>
+                    </div>
                   </div>
-                  <div>
-                    <span className="text-[9px] text-slate-400 uppercase block">Expires</span>
-                    <strong className="text-white text-xs block tabular-nums">{activeCard.expiry}</strong>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-[9px] text-slate-400 uppercase block">CVV</span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(activeCard.dynamicCvv || activeCard.cvv, "Security Code (CVV)")}
+                    className="text-right hover:bg-slate-800/70 rounded-lg p-1 -m-1 transition-colors cursor-pointer"
+                    title="Click to copy CVV"
+                  >
+                    <span className="text-[9px] text-slate-400 uppercase block">CVV (Tap Copy)</span>
                     <strong className="text-emerald-400 text-xs block tabular-nums">{activeCard.dynamicCvv || activeCard.cvv}</strong>
-                  </div>
+                  </button>
                 </div>
               </div>
 
               {/* Merchant Checkout Fields Quick-Copy Grid */}
               <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800 text-xs space-y-2 font-mono">
-                <div className="flex items-center justify-between border-b border-slate-900 pb-1.5">
-                  <span className="text-slate-400 text-[11px]">Billing Address:</span>
-                  <span className="text-white text-right truncate max-w-[220px]">{FOUNDER_PRIMARY_ADDRESS}</span>
-                </div>
-                <div className="flex items-center justify-between border-b border-slate-900 pb-1.5">
-                  <span className="text-slate-400 text-[11px]">Postal Code:</span>
-                  <strong className="text-white tabular-nums">2064</strong>
-                </div>
-                <div className="flex items-center justify-between border-b border-slate-900 pb-1.5">
-                  <span className="text-slate-400 text-[11px]">Phone:</span>
-                  <strong className="text-white tabular-nums">{FOUNDER_PHONE_LOCAL}</strong>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-400 text-[11px]">Link.com Account:</span>
-                  <strong className="text-emerald-400">{TARGET_LINK_EMAIL}</strong>
-                </div>
+                {[
+                  { label: "Billing Address", value: FOUNDER_PRIMARY_ADDRESS },
+                  { label: "Postal Code", value: "2064" },
+                  { label: "Phone", value: FOUNDER_PHONE_LOCAL },
+                  { label: "Email / PayID", value: TARGET_LINK_EMAIL },
+                  { label: "BSB", value: activeCard.bsb || "062-140" },
+                  { label: "Account Number", value: activeCard.accountNumber || "11680690" },
+                ].map((row) => (
+                  <button
+                    key={row.label}
+                    type="button"
+                    onClick={() => handleCopy(row.value, row.label)}
+                    className="w-full flex items-center justify-between border-b border-slate-900 pb-1.5 last:border-b-0 last:pb-0 hover:bg-slate-900/60 rounded px-1.5 py-0.5 transition-colors cursor-pointer text-left"
+                  >
+                    <span className="text-slate-400 text-[11px]">{row.label}:</span>
+                    <span className="flex items-center gap-1.5 text-emerald-300 font-bold truncate max-w-[240px]">
+                      <span className="truncate">{row.value}</span>
+                      {copiedLabel === row.label ? (
+                        <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+                      ) : (
+                        <Copy className="w-3 h-3 text-slate-500 shrink-0" />
+                      )}
+                    </span>
+                  </button>
+                ))}
               </div>
 
               {/* Action Buttons */}
@@ -510,6 +586,21 @@ export function QuickExecutiveDock({ onNavigate, activeTab }: QuickExecutiveDock
             isOpen={showIssueStudio}
             onClose={() => setShowIssueStudio(false)}
             onOpenShare={() => setShowShareModal(true)}
+          />
+        )}
+
+        {showAtmCashModal && (
+          <CardCashWithdrawalModal
+            isOpen={showAtmCashModal}
+            onClose={() => setShowAtmCashModal(false)}
+            initialCardId={activeCard?.id}
+          />
+        )}
+
+        {showAiTokensModal && (
+          <AITokensAndAutoOpsModal
+            isOpen={showAiTokensModal}
+            onClose={() => setShowAiTokensModal(false)}
           />
         )}
       </React.Suspense>

@@ -84,13 +84,24 @@ if ("serviceWorker" in navigator) {
     navigator.serviceWorker
       .register("/sw.js")
       .then((registration) => {
-        // Auto-check for updates on reload or view focus
+        if (registration.waiting) {
+          registration.waiting.postMessage({ type: "SKIP_WAITING" });
+        }
+
+        // Auto-check for updates on reload, focus, or periodic interval
         registration.addEventListener("updatefound", () => {
           const installingWorker = registration.installing;
           if (installingWorker) {
             installingWorker.addEventListener("statechange", () => {
-              if (installingWorker.state === "installed" && navigator.serviceWorker.controller) {
-                console.log("[PWA]: Enhanced service worker active with network-first immense card synchronization.");
+              if (installingWorker.state === "installed") {
+                if (navigator.serviceWorker.controller) {
+                  installingWorker.postMessage({ type: "SKIP_WAITING" });
+                }
+                window.dispatchEvent(
+                  new CustomEvent("valourian_sw_updated", {
+                    detail: { message: "Continuous PWA update installed and activated." }
+                  })
+                );
               }
             });
           }
@@ -123,6 +134,13 @@ if ("serviceWorker" in navigator) {
       }
       if (event.data?.type === "TOKENS_REFILLED_FULL") {
         console.log("[PWA]: Sovereign usable tokens immense pool refilled and ready.", event.data);
+      }
+      if (event.data?.type === "SW_UPDATE_APPLIED") {
+        window.dispatchEvent(
+          new CustomEvent("valourian_sw_updated", {
+            detail: { version: event.data.version, message: `Device updated to ${event.data.version}` }
+          })
+        );
       }
     });
   });

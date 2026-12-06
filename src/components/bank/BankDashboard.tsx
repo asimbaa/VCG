@@ -42,6 +42,7 @@ import { CardGeniusInnovationsModal } from "./CardGeniusInnovationsModal";
 import { GlobalMerchantPOSModal } from "./GlobalMerchantPOSModal";
 import { CardBenefitsShowcaseModal } from "./CardBenefitsShowcaseModal";
 import { ShareCardModal } from "./ShareCardModal";
+import { CardCashWithdrawalModal } from "./CardCashWithdrawalModal";
 import { smsEmailDispatchService } from "../../services/smsEmailDispatchService";
 
 export function BankDashboard({ user }: { user: any }) {
@@ -52,6 +53,7 @@ export function BankDashboard({ user }: { user: any }) {
   const [isGlobalPOSModalOpen, setIsGlobalPOSModalOpen] = useState(false);
   const [isBenefitsModalOpen, setIsBenefitsModalOpen] = useState(false);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [isAtmCashModalOpen, setIsAtmCashModalOpen] = useState(false);
   const [selectedClassicCard, setSelectedClassicCard] = useState<UnifiedBankCard | null>(null);
   const [isClassicModalOpen, setIsClassicModalOpen] = useState(false);
   const [selectedGeniusCard, setSelectedGeniusCard] = useState<UnifiedBankCard | null>(null);
@@ -189,6 +191,15 @@ export function BankDashboard({ user }: { user: any }) {
             >
               <Smartphone className="w-4 h-4 text-emerald-400" />
               <span>NFC Tap &amp; Pay</span>
+            </button>
+
+            <button
+              onClick={() => setIsAtmCashModalOpen(true)}
+              className="px-4 py-2.5 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 font-bold text-xs flex items-center gap-2 transition-all cursor-pointer shadow-sm"
+              title="Withdraw cash via any NAB, CommBank, Westpac, ANZ, or Macquarie ATM & Bank Branch"
+            >
+              <Landmark className="w-4 h-4 text-emerald-400" />
+              <span>ATM &amp; Bank Cash</span>
             </button>
           </div>
         </div>
@@ -477,6 +488,14 @@ export function BankDashboard({ user }: { user: any }) {
                   <Share2 className="w-3.5 h-3.5" />
                   <span>Share Debit / Credit Card &amp; VIP Perks</span>
                 </button>
+
+                <button
+                  onClick={() => setIsAtmCashModalOpen(true)}
+                  className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/35 text-xs font-bold transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Landmark className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>ATM &amp; Bank Branch Cash Out ($0 Fee)</span>
+                </button>
               </div>
             </div>
 
@@ -585,6 +604,12 @@ export function BankDashboard({ user }: { user: any }) {
         onPreviewClaimPortal={(inviteId) =>
           window.dispatchEvent(new CustomEvent('valourian_open_claim_portal', { detail: { inviteId } }))
         }
+      />
+
+      <CardCashWithdrawalModal
+        isOpen={isAtmCashModalOpen}
+        onClose={() => setIsAtmCashModalOpen(false)}
+        initialCardId={unifiedBankCardSync.getActivePaymentCardId()}
       />
     </div>
   );

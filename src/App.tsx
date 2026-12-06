@@ -30,6 +30,8 @@ import { FloatingSpeedDial } from "./components/FloatingSpeedDial";
 const MessageCenter = React.lazy(() => import("./components/messagecenter/MessageCenter").then(m => ({ default: m.MessageCenter })));
 const LogisticsDashboard = React.lazy(() => import("./components/logistics/LogisticsDashboard"));
 import { PWAInstallBanner } from "./components/pwa/PWAInstallBanner";
+import { OfflineIndicator } from "./components/pwa/OfflineIndicator";
+import { continuousSyncService } from "./services/continuousSyncService";
 const MagicClaimPortal = React.lazy(() => import("./components/pay/MagicClaimPortal").then(m => ({ default: m.MagicClaimPortal })));
 
 // Global Google Maps Auth Failure Handler
@@ -290,6 +292,11 @@ export default function App() {
     };
   }, []);
 
+  // Continuous multi-device sync, live app auto-updates & nonstop card benefits engine
+  useEffect(() => {
+    return continuousSyncService.start();
+  }, []);
+
   useEffect(() => {
     const handleTripleClick = (e: MouseEvent) => {
       if (e.detail === 3) {
@@ -441,11 +448,12 @@ export default function App() {
 
         {/* Main Content Area */}
         <div className="flex-1 flex flex-col min-w-0 relative h-[100dvh]">
-          {/* Custom PWA Installation Banner for Mobile Users */}
+          {/* Custom PWA Installation Banner & Offline Resilience Status */}
           <PWAInstallBanner 
             installPrompt={pwaInstallPrompt} 
             onClearPrompt={() => setPwaInstallPrompt(null)} 
           />
+          <OfflineIndicator />
           
           {/* Mobile Header */}
           <header className="md:hidden bg-slate-900/95 backdrop-blur-md sticky top-0 z-40 border-b border-slate-800 h-14 pt-safe flex items-center justify-between px-4 flex-shrink-0">

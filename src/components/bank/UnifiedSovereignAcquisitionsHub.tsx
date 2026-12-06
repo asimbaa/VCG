@@ -35,6 +35,8 @@ import {
   BASE_BANKING_CREDIT_CARDS,
   TARGET_LINK_EMAIL 
 } from "../../services/linkComService";
+import { aiTokenAndAutoOpsService } from "../../services/aiTokenAndAutoOpsService";
+import { unifiedBankCardSync } from "../../services/unifiedBankCardSync";
 
 interface UnifiedAcquisitionsHubProps {
   initialTab?: "properties" | "flights" | "domains" | "stocks";
@@ -405,6 +407,34 @@ export function UnifiedSovereignAcquisitionsHub({ initialTab = "properties", onC
               </button>
             </div>
           </div>
+        </div>
+
+        {/* Autonomous Required Asset Procurement Quick Bar */}
+        <div className="relative z-10 mt-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-950/70 border border-emerald-500/30 rounded-2xl px-4 py-3">
+          <div className="text-xs text-slate-300">
+            <strong className="text-emerald-400 uppercase tracking-wider">Autonomous Procurement Engine:</strong>{" "}
+            Automatically purchase required GPU pods, SSL/WAF clusters, Starlink links, hardware fleets, and market feeds using your Bank Cards.
+          </div>
+          <button
+            type="button"
+            disabled={isProcessing}
+            onClick={async () => {
+              setIsProcessing(true);
+              try {
+                const activeCard = unifiedBankCardSync.getActivePaymentCard();
+                const res = await aiTokenAndAutoOpsService.executeFullAutonomousCycle(activeCard?.id);
+                toast.success(
+                  `Auto-Purchased ${res.purchasedAssetsCount} required assets ($${res.totalSpentAUD.toLocaleString("en-AU")} AUD via Card •••• ${activeCard?.last4 || "8888"}), Published ${res.publishedCount} edge sites, & Updated ${res.cardsActivated} cards!`
+                );
+              } finally {
+                setIsProcessing(false);
+              }
+            }}
+            className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-all"
+          >
+            <Zap className="w-3.5 h-3.5" />
+            <span>Auto-Purchase Required Assets via Card</span>
+          </button>
         </div>
 
         {/* Tab Buttons */}

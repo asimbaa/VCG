@@ -32,9 +32,10 @@ import {
   BASE_BANKING_CREDIT_CARDS,
   TARGET_LINK_EMAIL 
 } from "../../services/linkComService";
+import { AITokensAndAutoOpsHub } from "./AITokensAndAutoOpsHub";
 
 export function AutonomousSmartTechConsole() {
-  const [activeTab, setActiveTab] = useState<"netting" | "nfc" | "payid" | "quantum">("netting");
+  const [activeTab, setActiveTab] = useState<"netting" | "nfc" | "payid" | "quantum" | "tokens_autoops">("netting");
   const [isSimulating, setIsSimulating] = useState(false);
   const [copiedState, setCopiedState] = useState<string | null>(null);
 
@@ -246,7 +247,19 @@ export function AutonomousSmartTechConsole() {
             }`}
           >
             <Sparkles className="w-4 h-4" />
-            <span>Amazon AWS Quantum & Prime Drone</span>
+            <span>Amazon AWS Quantum &amp; Prime Drone</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab("tokens_autoops")}
+            className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center gap-2 shrink-0 ${
+              activeTab === "tokens_autoops"
+                ? "bg-emerald-600 text-white shadow-lg shadow-emerald-600/30"
+                : "bg-slate-800/60 text-slate-400 hover:text-white"
+            }`}
+          >
+            <Cpu className="w-4 h-4" />
+            <span>AI Tokens &amp; Auto-Ops</span>
           </button>
         </div>
       </div>
@@ -526,6 +539,11 @@ export function AutonomousSmartTechConsole() {
               </button>
             </div>
           </div>
+        )}
+
+        {/* 5. AI TOKENS & AUTONOMOUS OPS HUB */}
+        {activeTab === "tokens_autoops" && (
+          <AITokensAndAutoOpsHub />
         )}
 
       </div>
